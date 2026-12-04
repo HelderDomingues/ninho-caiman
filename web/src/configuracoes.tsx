@@ -3,6 +3,9 @@ import { supabase } from './supabase';
 import type { Conta } from './contas';
 import { Caption, FileButton, Group } from './ui';
 import { saida } from './saida';
+import { formatarReais, paraCentavos } from './dinheiro';
+import { LogoCampo } from './logoCampo';
+import type { TipoImagemLogo } from './logoValidacao';
 
 type Formato = { id: string; canal: string; formato: string; tipo: string; proporcao: string | null; ordem: number };
 type Fonte = { id: string; nome: string; url: string | null };
@@ -44,17 +47,6 @@ function erroPt(msg: string) {
   return msg;
 }
 
-function reaisParaCentavos(texto: string) {
-  const limpo = texto.replace(/[^\d,]/g, '').replace(',', '.');
-  if (!limpo) return null;
-  const n = Number(limpo);
-  return Number.isFinite(n) ? Math.round(n * 100) : null;
-}
-
-function centavosParaReais(v: number | null) {
-  return v == null ? '' : (v / 100).toFixed(2).replace('.', ',');
-}
-
 function Campo({ label, value, onChange, disabled, type = 'text', min, max }: {
   label: string; value: string; onChange: (v: string) => void; disabled?: boolean; type?: string; min?: number; max?: number;
 }) {
@@ -88,6 +80,9 @@ export function Configuracoes({ conta, onContaAtualizada }: {
 
   const [marca, setMarca] = useState({ publico: conta.publico_geral, tom: conta.tom_de_voz });
   const [ident, setIdent] = useState<Identidade>(IDENT_VAZIA);
+  const [logoRevision, setLogoRevision] = useState(0);
+  const [logoResetKey, setLogoResetKey] = useState(0);
+  const [logoApagar, setLogoApagar] = useState<string[]>([]);
   const [redes, setRedes] = useState<Record<string, Rede>>(redesVazias);
   const [personas, setPersonas] = useState<Persona[]>([]);
   const [removidas, setRemovidas] = useState<string[]>([]);
@@ -103,7 +98,7 @@ export function Configuracoes({ conta, onContaAtualizada }: {
 
   const estadoDe = (s: string): any => {
     if (s === 'marca') return { publico: marca.publico, tom: marca.tom };
-    if (s === 'identidade') return ident;
+    if (s === 'identidade') return { ident, logoRevision, logoApagar };
     if (s === 'redes') return redes;
     if (s === 'personas') return { personas, removidas };
     if (s === 'formatos') return itens;
@@ -158,12 +153,14 @@ export function Configuracoes({ conta, onContaAtualizada }: {
       setLimites(lim2);
       const r = (rot.data || ROTINA_PADRAO) as Rotina;
       setRotina({ ...r, hora_local: String(r.hora_local || '07:00').slice(0, 5) });
-      setTeto(centavosParaReais(lim2.teto_gasto_por_pauta_centavos));
+      setTeto(formatarReais(lim2.teto_gasto_por_pauta_centavos));
 
       const identidade = Object.fromEntries(
         Object.entries(IDENT_VAZIA).map(([k, v]) => [k, (idv.data as any)?.[k] ?? v]),
       ) as Identidade;
       setIdent(identidade);
+      setLogoRevision(0);
+      setLogoApagar([]);
 
       const mapaRedes = redesVazias();
       (red.data || []).forEach((r2: any) => {
@@ -173,12 +170,12 @@ export function Configuracoes({ conta, onContaAtualizada }: {
 
       setSnap({
         marca: JSON.parse(JSON.stringify({ publico: conta.publico_geral, tom: conta.tom_de_voz })),
-        identidade: JSON.parse(JSON.stringify(identidade)),
+        identidade: JSON.parse(JSON.stringify({ ident: identidade, logoRevision: 0, logoApagar: [] })),
         redes: JSON.parse(JSON.stringify(mapaRedes)),
         personas: JSON.parse(JSON.stringify({ personas: pessoas, removidas: [] })),
         formatos: JSON.parse(JSON.stringify(mapa)),
         limites: JSON.parse(JSON.stringify({
-          limites: lim2, rotina: { ...r, hora_local: String(r.hora_local || '07:00').slice(0, 5) }, teto: centavosParaReais(lim2.teto_gasto_por_pauta_centavos),
+          limites: lim2, rotina: { ...r, hora_local: String(r.hora_local || '07:00').slice(0, 5) }, teto: formatarReais(lim2.teto_gasto_por_pauta_centavos),
         })),
       });
     } catch (e: any) {
@@ -208,7 +205,12 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     if (!v) return;
     const c = (o: any) => JSON.parse(JSON.stringify(o));
     if (s === 'marca') setMarca(c(v));
-    else if (s === 'identidade') setIdent(c(v));
+    else if (s === 'identidade') {
+      setIdent(c(v.ident));
+      setLogoRevision(v.logoRevision);
+      setLogoApagar(c(v.logoApagar));
+      setLogoResetKey(k => k + 1);
+    }
     else if (s === 'redes') setRedes(c(v));
     else if (s === 'personas') { setPersonas(c(v.personas)); setRemovidas([]); }
     else if (s === 'formatos') setItens(c(v));
@@ -225,13 +227,49 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     setSecao(s);
   };
 
-  const enviar = async (campo: keyof Identidade, file: File | undefined) => {
+  const enviarLogo = async (
+    campo: 'logo_path' | 'logo_clara_path',
+    file: File,
+    tipo: TipoImagemLogo,
+    extensao: TipoImagemLogo,
+  ): Promise<string | null> => {
+    if (!supabase || !admin) return 'Não foi possível enviar. Tente de novo.';
+    const path = `${conta.id}/${campo}.${extensao}`;
+    const contentType = tipo === 'jpg' ? 'image/jpeg' : `image/${tipo}`;
+    try {
+      const { error } = await supabase.storage.from('marca')
+        .upload(path, file, { upsert: true, contentType });
+      if (error) {
+        const mensagem = erroPt(error.message);
+        return mensagem !== error.message ? mensagem : 'Não foi possível enviar. Tente de novo.';
+      }
+      setLogoApagar(paths => {
+        const atuais = paths.filter(p => p !== path);
+        return ident[campo] && ident[campo] !== path
+          ? [...new Set([...atuais, ident[campo]])]
+          : atuais;
+      });
+      setIdent(i => ({ ...i, [campo]: path }));
+      setLogoRevision(revision => revision + 1);
+      setAviso('Arquivo enviado. Salve a seção para guardar.');
+      setMsgErro('');
+      return null;
+    } catch (e: any) {
+      const original = e?.message || '';
+      const mensagem = erroPt(original);
+      return mensagem && mensagem !== original ? mensagem : 'Não foi possível enviar. Tente de novo.';
+    }
+  };
+
+  const enviar = async (campo: 'imagem_path' | 'fonte_arquivo_path', file: File | undefined) => {
     if (!supabase || !admin || !file) return;
     setMsgErro('');
     setAviso('');
     const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
     const path = `${conta.id}/${campo}.${ext}`;
-    const { error } = await supabase.storage.from('marca').upload(path, file, { upsert: true, contentType: file.type || undefined });
+    const { error } = await supabase.storage.from('marca').upload(path, file, {
+      upsert: true, contentType: file.type || undefined,
+    });
     if (error) setMsgErro(erroPt(error.message));
     else {
       setIdent(i => ({ ...i, [campo]: path }));
@@ -271,6 +309,19 @@ export function Configuracoes({ conta, onContaAtualizada }: {
           account_id: conta.id, ...ident, atualizado_em: new Date().toISOString(),
         }, { onConflict: 'account_id' });
         if (error) throw error;
+        const paths = [...new Set(logoApagar)].filter(path =>
+          path !== ident.logo_path && path !== ident.logo_clara_path);
+        if (paths.length) {
+          const { error: erroRemocao } = await supabase.storage.from('marca').remove(paths);
+          if (erroRemocao) {
+            throw new Error('Configurações salvas, mas não foi possível apagar os arquivos antigos. Salve de novo para tentar.');
+          }
+        }
+        setLogoApagar([]);
+        setSnap(s => ({
+          ...s,
+          identidade: JSON.parse(JSON.stringify({ ident, logoRevision, logoApagar: [] })),
+        }));
       } else if (secao === 'redes') {
         const linhas = REDES.map(r => ({
           account_id: conta.id, rede: r,
@@ -313,9 +364,13 @@ export function Configuracoes({ conta, onContaAtualizada }: {
         if (error) throw error;
       } else if (secao === 'limites') {
         const max = Math.min(20, Math.max(1, Number(limites.max_versoes_por_peca) || 3));
+        const centavos = paraCentavos(teto);
+        if (teto.trim() && centavos === null) {
+          throw new Error('Use vírgula para centavos, ex. 1.250,00');
+        }
         const r1 = await supabase.from('limites').upsert({
           account_id: conta.id, max_versoes_por_peca: max,
-          teto_gasto_por_pauta_centavos: reaisParaCentavos(teto),
+          teto_gasto_por_pauta_centavos: centavos,
         }, { onConflict: 'account_id' });
         if (r1.error) throw r1.error;
         const r2 = await supabase.from('rotina_pesquisa').upsert({
@@ -324,8 +379,12 @@ export function Configuracoes({ conta, onContaAtualizada }: {
           hora_local: rotina.hora_local || '07:00', ativa: rotina.ativa,
         }, { onConflict: 'account_id' });
         if (r2.error) throw r2.error;
+        // Mostra de volta formatado e deixa o snapshot igual ao que ficou salvo.
+        const tetoTexto = formatarReais(centavos);
+        setTeto(tetoTexto);
+        setSnap(s => ({ ...s, limites: { limites, rotina, teto: tetoTexto } }));
       }
-      if (secao !== 'personas') {
+      if (secao !== 'personas' && secao !== 'limites' && secao !== 'identidade') {
         setSnap(s => ({ ...s, [secao]: JSON.parse(JSON.stringify(estadoDe(secao))) }));
       }
       setAviso('Configurações salvas.');
@@ -409,8 +468,16 @@ export function Configuracoes({ conta, onContaAtualizada }: {
           <Campo label="Fonte do título" value={ident.fonte_titulo} onChange={(v) => setIdent({ ...ident, fonte_titulo: v })} disabled={!admin} />
           <Campo label="Fonte do texto" value={ident.fonte_texto} onChange={(v) => setIdent({ ...ident, fonte_texto: v })} disabled={!admin} />
           <Area label="Regras de uso da marca" value={ident.regras} onChange={(v) => setIdent({ ...ident, regras: v })} disabled={!admin} />
-          <Arquivo label="Logo" path={ident.logo_path} disabled={!admin} onPick={(f) => enviar('logo_path', f)} />
-          <Arquivo label="Logo clara" path={ident.logo_clara_path} disabled={!admin} onPick={(f) => enviar('logo_clara_path', f)} />
+          <LogoCampo label="Logo" path={ident.logo_path} accountId={conta.id} disabled={!admin}
+            resetKey={logoResetKey}
+            onUpload={(file, tipo, extensao) => enviarLogo('logo_path', file, tipo, extensao)}
+            onPathChange={(path) => setIdent(i => ({ ...i, logo_path: path }))}
+            onScheduleDelete={(path) => setLogoApagar(paths => [...new Set([...paths, path])])} />
+          <LogoCampo label="Logo clara" path={ident.logo_clara_path} accountId={conta.id} logoClara disabled={!admin}
+            resetKey={logoResetKey}
+            onUpload={(file, tipo, extensao) => enviarLogo('logo_clara_path', file, tipo, extensao)}
+            onPathChange={(path) => setIdent(i => ({ ...i, logo_clara_path: path }))}
+            onScheduleDelete={(path) => setLogoApagar(paths => [...new Set([...paths, path])])} />
           <Arquivo label="Imagem de apoio" path={ident.imagem_path} disabled={!admin} onPick={(f) => enviar('imagem_path', f)} />
           <Arquivo label="Arquivo da fonte" path={ident.fonte_arquivo_path} disabled={!admin} onPick={(f) => enviar('fonte_arquivo_path', f)} />
         </Group>}

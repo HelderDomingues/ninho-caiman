@@ -3,6 +3,7 @@ import type { Session } from '@supabase/supabase-js';
 import { Link, NavLink, Route, Routes, useLocation } from 'react-router-dom';
 import { supabase } from './supabase';
 import { carregarContas } from './contas';
+import { carregarPecas } from './dados';
 import type { Conta } from './contas';
 import { Configuracoes } from './configuracoes';
 import { NovoTema } from './novotema';
@@ -791,7 +792,7 @@ export function App({ session }: { session: Session }) {
     const [carregandoContas, setCarregandoContas] = useState(true);
     const [erroContas, setErroContas] = useState('');
     const [usuarios, setUsuarios] = useState<Any[]>(USUARIOS0);
-    const [uid, setUid] = useState('helder');
+    const [uid] = useState('helder');
     const [cid, setCid] = useState('caiman');
     const [operAprova, setOperAprova] = useState(true);
     useEffect(() => {
@@ -838,6 +839,8 @@ export function App({ session }: { session: Session }) {
     const aprPersonas = useSnap(personas);
     const [recolhido, setRecolhido] = useState(false);
     const [aberto, setAberto] = useState(false);
+    const [selo, setSelo] = useState(0);
+    const [atualizacaoSelo, setAtualizacaoSelo] = useState(0);
     const upd = (id: string, fn: (e: Any) => Any) => setEntregas(entregas.map(e => e.id === id ? fn(e) : e));
     const canApprove = usuario.papel === 'admin' || operAprova;
     const st = {
@@ -857,9 +860,18 @@ export function App({ session }: { session: Session }) {
         entregar: (id: string, n: number) => upd(id, e => ({ ...e, entregue: { n, em: agora() } })),
     };
     void SLIDES8;
-    const emRev = entregas.filter(e => estado(e) === 'Em revisão').length;
-    const prontas = entregas.filter(e => estado(e) === 'Aprovada').length;
-    const selo = canApprove ? emRev + prontas : prontas;
+    // Selo do menu Peças: peças da conta que pedem ação, lidas do banco.
+    useEffect(() => {
+        if (!conta?.id) return;
+        let vivo = true;
+        carregarPecas(conta.id)
+            .then(r => {
+                if (!vivo) return;
+                setSelo(r.lotes.flatMap(l => l.pecas).filter(p => p.estado === 'em_revisao').length);
+            })
+            .catch(() => { if (vivo) setSelo(0); });
+        return () => { vivo = false; };
+    }, [conta?.id, atualizacaoSelo]);
     const fecha = () => setAberto(false);
     const loc = useLocation();
     const caminho = ((loc && (loc as Any).pathname) || '/').replace(/\/$/, '') || '/';
@@ -915,8 +927,6 @@ export function App({ session }: { session: Session }) {
                             <optgroup label="Contas do time">{visiveis.filter(c => c.escopo === 'time').map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</optgroup>
                             <optgroup label="Contas pessoais">{visiveis.filter(c => c.escopo === 'pessoal').map(c => <option key={c.id} value={c.id}>{c.nome}</option>)}</optgroup>
                         </select></label>
-                    <label className="hx-who"><span>Ver como</span>
-                        <select className="file-field" aria-label="Ver como usuário" value={usuario.id} onChange={(e) => setUid(e.target.value)}>{usuarios.map(u => <option key={u.id} value={u.id}>{u.nome}</option>)}</select></label>
                     <Link to="/nova" className="hx-btn hx-btn-new" data-variant="primary" data-compact="true" onClick={(e) => { if (!confirmarSaida(e)) return; }}>+ Novo tema</Link>
                 </header>
                 <main className="hx-content" data-r={loc.pathname}>
@@ -925,7 +935,8 @@ export function App({ session }: { session: Session }) {
                         <Route path="/" element={<HojeBanco key={conta.id} conta={conta} />} />
                         <Route path="/pautas" element={<PautasBanco key={conta.id} conta={conta} />} />
                         <Route path="/calendario" element={<CalendarioBanco key={conta.id} conta={conta} />} />
-                        <Route path="/pecas" element={<PecasBanco key={conta.id} conta={conta} />} />
+                        <Route path="/pecas" element={<PecasBanco key={conta.id} conta={conta}
+                            onChangeBanco={() => setAtualizacaoSelo(v => v + 1)} />} />
                         <Route path="/nova" element={<NovoTema key={conta.id} conta={conta} />} />
                         <Route path="/config" element={<Configuracoes key={conta.id} conta={conta} onContaAtualizada={(patch) => setContas(cs => cs.map(c => c.id === conta.id ? { ...c, ...patch } : c))} />} />
                     </Routes>

@@ -70,7 +70,7 @@ function contarEstados(contaId: string, rede: string, lote: string, estados: str
   return q.in('estado', estados);
 }
 
-export function PecasBanco({ conta }: { conta: Conta }) {
+export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBanco?: () => void }) {
   const [lotes, setLotes] = useState<Lote[]>([]);
   const [formatos, setFormatos] = useState<Record<string, Formato>>({});
   const loc = useLocation();
@@ -160,7 +160,8 @@ export function PecasBanco({ conta }: { conta: Conta }) {
   }, [conta.id, visao, fRede, fEstado, fLote, buscaDeb, versao]);
 
   if (sel) return <PecaDetalhe pecaId={sel} formatos={formatos} onVoltar={() => setSel(null)}
-    onChange={() => setVersao(v => v + 1)} textoVoltar={visao === 'galeria' ? '← Voltar à galeria' : undefined} />;
+    onChange={() => { setVersao(v => v + 1); onChangeBanco?.(); }}
+    textoVoltar={visao === 'galeria' ? '← Voltar à galeria' : undefined} />;
 
   if (carregando) return <div className="hx-page"><p className="hx-muted">Carregando peças...</p></div>;
   if (erro) return <div className="hx-page"><div className="hx-card"><p role="alert">{erro}</p></div></div>;

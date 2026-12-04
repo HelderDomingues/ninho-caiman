@@ -1,48 +1,57 @@
-# Goal — Passo 6.5: configurações por rede, identidade visual e galeria em escala
+# Goal — Passo 8.1: fila de geração, portões de conceito e limites de custo
 
 Data: 04/12/2026.
 
 ## Objetivo
-Trocar o ajuste de tom e público por formato pelo ajuste por rede, dar à conta identidade
-visual e redes próprias, e deixar a Galeria navegável com 100 peças ou mais.
+Preparar o banco para geração real de texto e imagem com fila de jobs, dois portões de
+aprovação antes de gastar (conceito e visual) e limites de custo por tema e por dia.
+O trabalhador será uma Edge Function chamada `gerar`, que só fala com o banco por função.
 
 ## Escopo (inclui)
-- `0009_configuracoes_modelo.sql`: `personas.redes`, `account_redes`, `identidade_visual`,
-  migração de `account_formatos.ajuste_canal` para o ajuste da rede, bucket privado
-  `marca` com leitura por conta e escrita só de admin, e `rede` + `formato_nome` na
-  `v_galeria_pecas`, mais o índice `idx_pecas_conta_criada`.
-- `0009_configuracoes_modelo_test.sql`: 23 checagens, três usuários / dois times, rollback.
-- `web/`: Configurações em sete seções com salvar por seção, identidade visual e uploads,
-  redes, personas com redes, formatos só ligar/desligar, calendário com navegação de mês,
-  topo sem estouro em 390 px, galeria com filtros, busca, paginação no servidor e título
-  de duas linhas.
-- `teste_100_pecas.sql`: script manual para conferir a galeria com 100 peças.
+- `0010_geracao_fila.sql`:
+  - `jobs` com `peca_id`, `versao_id`, `lote_id`, `tentativas`, `max_tentativas`,
+    `executar_apos`, `iniciado_em` e os tipos `gerar_texto` e `gerar_imagem`; jobs
+    simulados pendentes viram `cancelado`.
+  - Fila: `pegar_job`, `concluir_job`, `falhar_job` (backoff), `recuperar_presos` e
+    `repetir_job` (a única de `authenticated`).
+  - Custo: `limites.teto_gasto_dia_centavos` e `custo_estimado_imagem_centavos`,
+    `pode_gastar` (teto por tema aplicado ao lote, dia em `America/Campo_Grande`).
+  - Portões: `aprovar_conceito`, `aprovar_visual`, `outro_conceito_visual` e
+    `recusar_conceito`. Só eles criam job de imagem.
+  - `criar_tema_ia` (não altera `criar_tema`), `pecas.exige_arte`, campos de aprovação
+    em `lotes` e `peca_ancora_id`.
+  - Trabalhador: `gravar_texto_versao`, `gravar_arte_versao`, `registrar_uso` e
+    `contexto_geracao` (só `service_role`).
+  - `pedir_ajuste_peca` respeita `max_versoes_por_peca` e cria job `gerar_texto`;
+    `aprovar_peca` exige arte quando `exige_arte`.
+  - View `v_lote_progresso` com a etapa calculada.
+- `0010_geracao_fila_test.sql`: 44 checagens, rollback.
 - Docs: `AGENTS.md`, `web/README.md` e este `goal.md`.
 
 ## Escopo (não inclui)
-Pautas, matriz e calendário como produto (passo 7), geração real de texto ou arte, tokens
-ou APIs de redes sociais, admin de usuários, publicação automática. Não altera 0001–0008
-nem os testes delas.
+A Edge Function `gerar`, chamadas a provedores de IA, tela nova no front, Pautas/matriz
+como produto, publicação automática. Não altera 0001 a 0009 nem os testes antigos.
 
 ## Comportamentos que não podem quebrar
-Login, listagem e detalhe de Peças, RPCs de aprovação/ajuste/recusa/publicação, leitura da
-Galeria pela conta, HashRouter, seletor de conta e "Ver como", protótipo em `App.tsx`,
-`hx-gthumb` da galeria antiga, e o bloqueio de geração paga quando o teto está vazio.
+Login, lista, galeria e detalhe de Peças, RPCs de aprovação/ajuste/recusa/publicação,
+`criar_tema` (testes 0004 e 0005), RLS por conta, bloqueio de geração paga sem teto,
+e nenhum custo novo em `uso_eventos`.
 
 ## Critérios de aceite
-1. `0009_configuracoes_modelo_test.sql` devolve 23 linhas, todas `ok`, no Supabase de teste
-   (rodado pelo Helder). Em Postgres local (PGlite) já deu 23 de 23.
-2. Testes 0004 (16), 0005 (21), 0006 (34) e 0007 (16) continuam passando depois da 0009.
-3. `npx tsc --noEmit` e `npm run build` em `web/` sem erro.
-4. Os ajustes antigos de `ig_imagem_unica` e `ig_carrossel` aparecem em `account_redes`
-   da rede Instagram, sem perder texto.
-5. Nenhum custo novo em `uso_eventos` e nenhuma chave secreta no repositório.
+1. `0010_geracao_fila_test.sql` devolve 45 linhas, todas `ok`, em Postgres local (PGlite)
+   e depois no Supabase de teste, rodado pelo Helder.
+2. Testes 0004 (16), 0005 (21), 0006 (34), 0007 (16) e 0009 (23) continuam passando
+   depois da 0010.
+3. Rodar a 0010 duas vezes seguidas não muda o resultado.
+4. Nenhum usuário comum insere job de imagem; só as três RPCs de portão criam.
+5. `anon` e `authenticated` não executam as funções do trabalhador.
+6. Nenhuma chave secreta no repositório e nenhum valor de teto gravado na migração.
 
 ## Rollback
-- Banco: `drop view` não; recriar a `v_galeria_pecas` como na 0001 (sem `rede` e
-  `formato_nome`), `drop table account_redes; drop table identidade_visual;`
-  `drop policy` das policies `marca_*` e `delete from storage.buckets where id = 'marca';`
-  `alter table personas drop column redes;` e recriar `account_formatos.ajuste_canal`.
-  Faça backup dos textos de `account_redes` antes.
-- Front: `git checkout -- web/src AGENTS.md web/README.md`; os arquivos novos
-  `0009_*.sql`, `teste_100_pecas.sql` e `web/src/saida.ts` podem ser apagados.
+- Banco: `drop view v_lote_progresso;` `drop function` das funções novas; recriar
+  `aprovar_peca` e `pedir_ajuste_peca` como na 0006/0005; `alter table jobs drop column`
+  das colunas novas; `alter table lotes drop column` das colunas novas;
+  `alter table pecas drop column exige_arte;` `alter table limites drop column` das duas
+  novas; restaurar o check antigo de `jobs.tipo`. Jobs cancelados pela migração ficam
+  cancelados (não há como saber quais eram simulados sem a coluna `entrada`).
+- Arquivos novos (`0010_*.sql`) podem ser apagados.

@@ -12,11 +12,14 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 - Passo 5.1 entregue (03/12/2026): `0006_endurecimento.sql` criada e testada em Postgres local e no Supabase de teste, 34 de 34 ok. Fecha EXECUTE de public e anon nas 11 funções, remove escrita direta nas tabelas de peças e jobs, troca policies FOR ALL por inserir, editar e apagar, e cria os 30 índices de chave estrangeira. O `0005_peca_detalhe_test.sql` e o `0004_novo_tema_test.sql` continuam passando depois dela.
 - Passo 6 entregue (03/12/2026): `0007_galeria.sql` cria o bucket privado `pecas` e a policy de leitura (`pecas_ler`, só `select` para `authenticated`, validando o primeiro segmento do caminho). Teste `0007_galeria_test.sql` com 16 checagens, 16 de 16 ok em Postgres local (PGlite), junto com 0004 (16), 0005 (21) e 0006 (34). Aplicada e testada no Supabase de teste em 04/12/2026. Nenhuma função nova; nada foi gravado em `uso_eventos`.
 - Passo 6.5 entregue (04/12/2026): `0009_configuracoes_modelo.sql` põe tom de voz e público por rede (não por formato), cria `account_redes` e `identidade_visual`, migra `account_formatos.ajuste_canal` para o ajuste da rede, cria o bucket privado `marca` e acrescenta `rede` e `formato_nome` na `v_galeria_pecas`. Personas ganham a coluna `redes`. Teste `0009_configuracoes_modelo_test.sql` com 23 checagens, 23 de 23 ok em Postgres local (PGlite), junto com 0004 (16), 0005 (21), 0006 (34) e 0007 (16). Front: Configurações em seções, calendário com navegação de mês e galeria com filtros e paginação no servidor.
+- Passo 8.1 entregue (04/12/2026): `0010_geracao_fila.sql` prepara a geração real. `jobs` ganha `peca_id`, `versao_id`, `lote_id`, `tentativas`, `max_tentativas`, `executar_apos` e `iniciado_em`, e os tipos `gerar_texto` e `gerar_imagem`; jobs simulados pendentes viram `cancelado`. Fila com `pegar_job`, `concluir_job`, `falhar_job` (backoff de 30 s x tentativas), `recuperar_presos` e `repetir_job` (a única aberta para `authenticated`). Custo com `pode_gastar`: teto por tema = `limites.teto_gasto_por_pauta_centavos` aplicado ao lote, teto do dia em `America/Campo_Grande`, e `limites.custo_estimado_imagem_centavos` (default 19). Portões `aprovar_conceito`, `aprovar_visual`, `outro_conceito_visual` (máximo 3 imagens-conceito) e `recusar_conceito` são os únicos caminhos que criam job de imagem. `criar_tema_ia` não substitui `criar_tema`; `pedir_ajuste_peca` respeita `max_versoes_por_peca` e cria `gerar_texto`; `aprovar_peca` exige arte quando `pecas.exige_arte`. Trabalhador só por `service_role`: `gravar_texto_versao`, `gravar_arte_versao`, `registrar_uso` e `contexto_geracao`. View `v_lote_progresso` calcula a etapa. Teste `0010_geracao_fila_test.sql` com 45 checagens, 45 de 45 ok em Postgres local (PGlite), junto com 0004 (16), 0005 (21), 0006 (34), 0007 (16) e 0009 (23). Nada aplicado no Supabase ainda; nenhum valor de teto foi gravado na migração.
+- Auditoria de 04/12/2026: o topo não tem mais "Ver como"; o selo do menu Peças conta peças em revisão da conta, lidas do banco. O teto de gasto por pauta aceita vírgula ou ponto, com `web/src/dinheiro.ts`.
+- Passo P4: Logo e Logo clara validam PNG, WebP e JPG pelo conteúdo, até 2 MB; SVG não é aceito. A imagem de apoio e o arquivo da fonte continuam no fluxo antigo; prévias dos logos usam `storage.list` e URL assinada.
 - A `0008_equipe_membros.sql` (funções de time, aplicada pelo Helder) entrou depois da 0007. Mudanças no banco entram como novas migrações (`0010_...`), nunca editando as anteriores.
 
 ## Próximo passo
 1. A pasta `ninho-caiman` já tem estes 5 arquivos e a subpasta `web/` com o protótipo navegável (React + Vite + TypeScript), pronto para rodar com `npm install` e `npm run dev`. Use o `web/` como referência visual e ponto de partida do front do produto.
-2. Passos 1 a 6.5 entregues. O passo 6 (Galeria) e o 6.5 (configurações por rede) estão no front e no banco; falta só rodar `0009_configuracoes_modelo.sql` e `0009_configuracoes_modelo_test.sql` no SQL Editor do Supabase de teste. O passo 7 (Pautas, matriz, calendário) só começa quando o Helder pedir.
+2. Passos 1 a 8.1 entregues. Falta rodar `0010_geracao_fila.sql` e `0010_geracao_fila_test.sql` no SQL Editor do Supabase de teste, nessa ordem. O trabalhador (Edge Function `gerar`) é o próximo prompt. O passo 7 (Pautas, matriz, calendário) só começa quando o Helder pedir.
 3. Chaves: a URL do projeto e a chave publishable ficam em `web/.env.local`, nas variáveis `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY`, fora do Git (confira o `.gitignore`). Nunca use nem grave a `service_role` ou a secret key no front, no repositório ou em prompts.
 4. A 0006 passou no Supabase em 03/12/2026 e a 0007 em 04/12/2026. O teste da 0009 passou em Postgres local (PGlite) em 04/12/2026; no Supabase ele roda quando o Helder aplicar a migração.
 
@@ -34,6 +37,9 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 - Não remova funcionalidade combinada (matriz, personas, calendário, Marca, limites).
 - Toda função `security definer` em `public` fecha EXECUTE para `public` e `anon` e abre só para `authenticated` e `service_role`.
 - Tabelas de peças e jobs só escrevem por função (RPC). Nada de escrita direta pelo front.
+- Só `aprovar_conceito`, `aprovar_visual` e `outro_conceito_visual` criam job de imagem. Nenhuma outra função insere `gerar_imagem`.
+- Teto por tema é por lote (`limites.teto_gasto_por_pauta_centavos`); o teto do dia conta em `America/Campo_Grande`. Sem os dois valores, geração paga fica bloqueada.
+- Funções do trabalhador (`pegar_job`, `concluir_job`, `falhar_job`, `recuperar_presos`, `pode_gastar`, `gravar_texto_versao`, `gravar_arte_versao`, `registrar_uso`, `contexto_geracao`) são só `service_role`.
 
 ## Ordem de construção
 1. FEITO (03/12/2026): migração inicial aplicada no Supabase de teste.
@@ -43,7 +49,7 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 5. FEITO (03/12/2026): peças, detalhe, versões, aprovação e publicação manual. Hoje, Pautas e Calendário no banco.
 6. FEITO (04/12/2026): Galeria. Alternador Lista | Galeria, resumo por estado, grade de cards, detalhe com "Voltar à galeria", filtros por rede/estado/tema, busca por tema e paginação no servidor. Banco: bucket privado `pecas` e leitura por conta em `0007_galeria.sql`; `rede` e `formato_nome` na view pela `0009`.
 7. Pautas, matriz, calendário. PRÓXIMO.
-8. Geração real de texto, depois arte, com `uso_eventos` por passo.
+8. Geração real de texto, depois arte, com `uso_eventos` por passo. FEITO em 04/12/2026 na parte de banco (passo 8.1, `0010_geracao_fila.sql`); falta o trabalhador (Edge Function `gerar`).
 
 ## Método
 TDD nas regras do banco e nas RPCs (aprovar, pedir ajuste, publicar, limite de versões). Teste o fluxo de primeira vez em 390 px e em 1280 px. Commits pequenos.
