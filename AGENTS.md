@@ -8,14 +8,15 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 - Passo 2 feito (03/12/2026): login por e-mail e senha com Supabase Auth e `0002_auth_rls.sql` aplicada. O teste com dois usuários passou.
 - Passo 3 feito (03/12/2026): `0003_configuracoes.sql` aplicada no Supabase de teste e teste 34 de 34 ok. Configurações lê e salva Marca, formatos, fontes, personas, limites e rotina.
 - Passo 4 feito (03/12/2026): `0004_novo_tema.sql` aplicada no Supabase, teste 16 de 16 ok. Novo tema cria lote, peças e jobs simulados.
-- Passo 5 entregue (03/12/2026): `0005_peca_detalhe.sql` criada e testada em Postgres local. Detalhe, versões, aprovação, recusa e publicação manual. Hoje, Pautas e Calendário leem o banco. Aplicar a 0005 e rodar `0005_peca_detalhe_test.sql`.
-- Mudanças no banco entram como novas migrações (`0006_...`), nunca editando as anteriores.
+- Passo 5 entregue (03/12/2026): `0005_peca_detalhe.sql` aplicada no Supabase de teste e testada em Postgres local. Detalhe, versões, aprovação, recusa e publicação manual. Hoje, Pautas e Calendário leem o banco. O teste da 0006 cobre as RPCs no Supabase.
+- Passo 5.1 entregue (03/12/2026): `0006_endurecimento.sql` criada e testada em Postgres local e no Supabase de teste, 34 de 34 ok. Fecha EXECUTE de public e anon nas 11 funções, remove escrita direta nas tabelas de peças e jobs, troca policies FOR ALL por inserir, editar e apagar, e cria os 30 índices de chave estrangeira. O `0005_peca_detalhe_test.sql` e o `0004_novo_tema_test.sql` continuam passando depois dela.
+- Mudanças no banco entram como novas migrações (`0007_...`), nunca editando as anteriores.
 
 ## Próximo passo
 1. A pasta `ninho-caiman` já tem estes 5 arquivos e a subpasta `web/` com o protótipo navegável (React + Vite + TypeScript), pronto para rodar com `npm install` e `npm run dev`. Use o `web/` como referência visual e ponto de partida do front do produto.
-2. Passos 2, 3, 4 e 5 entregues. O próximo é o passo 6, quando o Helder pedir.
+2. Passos 1 a 5.1 entregues. O próximo é o passo 6, quando o Helder pedir.
 3. Chaves: a URL do projeto e a chave publishable ficam em `web/.env.local`, nas variáveis `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY`, fora do Git (confira o `.gitignore`). Nunca use nem grave a `service_role` ou a secret key no front, no repositório ou em prompts.
-4. Só avance para o passo 6 depois que o passo 5 passar no teste no Supabase.
+4. O teste da 0006 passou no Supabase em 03/12/2026. O passo 6 (Galeria) só começa quando o Helder pedir.
 
 ## Stack (recomendação, confirme com o Helder)
 - Front: React + Vite + TypeScript, como no protótipo.
@@ -29,6 +30,8 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 - Publicação é manual.
 - Texto sempre PT-BR simples. Sem travessão nos textos.
 - Não remova funcionalidade combinada (matriz, personas, calendário, Marca, limites).
+- Toda função `security definer` em `public` fecha EXECUTE para `public` e `anon` e abre só para `authenticated` e `service_role`.
+- Tabelas de peças e jobs só escrevem por função (RPC). Nada de escrita direta pelo front.
 
 ## Ordem de construção
 1. FEITO (03/12/2026): migração inicial aplicada no Supabase de teste.
