@@ -2,16 +2,40 @@ import { useEffect, useState } from 'react';
 import { supabase } from './supabase';
 import type { Conta } from './contas';
 import { Caption, FileButton, Group } from './ui';
+import { saida } from './saida';
 
 type Formato = { id: string; canal: string; formato: string; tipo: string; proporcao: string | null; ordem: number };
-type ItemFormato = { formato_id: string; ativo: boolean; ajuste_canal: string };
 type Fonte = { id: string; nome: string; url: string | null };
-type Persona = { id: string; nome: string; descricao: string };
+type Persona = { id: string; nome: string; descricao: string; redes: string[] };
 type Limites = { max_versoes_por_peca: number; teto_gasto_por_pauta_centavos: number | null };
 type Rotina = { frequencia: string; pautas_por_dia: number; hora_local: string; ativa: boolean };
+type Identidade = {
+  cor_primaria: string; cor_secundaria: string; fonte_titulo: string; fonte_texto: string;
+  regras: string; logo_path: string; logo_clara_path: string; imagem_path: string; fonte_arquivo_path: string;
+};
+type Rede = { perfil: string; ajuste: string };
+
+const REDES = ['Instagram', 'Facebook', 'LinkedIn', 'YouTube', 'Site e blog'];
+const rotuloRede = (r: string) => (r === 'Site e blog' ? 'Blog' : r);
+
+const SECOES = [
+  { id: 'marca', label: 'Marca' },
+  { id: 'identidade', label: 'Identidade visual' },
+  { id: 'redes', label: 'Redes' },
+  { id: 'personas', label: 'Personas' },
+  { id: 'formatos', label: 'Formatos' },
+  { id: 'fontes', label: 'Fontes' },
+  { id: 'limites', label: 'Limites e rotina' },
+];
 
 const ROTINA_PADRAO: Rotina = { frequencia: 'dias_uteis', pautas_por_dia: 3, hora_local: '07:00', ativa: false };
 const LIMITES_PADRAO: Limites = { max_versoes_por_peca: 3, teto_gasto_por_pauta_centavos: null };
+const IDENT_VAZIA: Identidade = {
+  cor_primaria: '', cor_secundaria: '', fonte_titulo: '', fonte_texto: '',
+  regras: '', logo_path: '', logo_clara_path: '', imagem_path: '', fonte_arquivo_path: '',
+};
+const redesVazias = (): Record<string, Rede> =>
+  Object.fromEntries(REDES.map(r => [r, { perfil: '', ajuste: '' }]));
 
 function erroPt(msg: string) {
   if (/row-level security|permission denied|insufficient_privilege/i.test(msg)) {
@@ -41,6 +65,16 @@ function Area({ label, value, onChange, disabled }: { label: string; value: stri
   return <label className="hx-area"><span>{label}</span><textarea className="file-field" rows={3} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value)} /></label>;
 }
 
+function Arquivo({ label, path, disabled, onPick }: {
+  label: string; path: string; disabled?: boolean; onPick: (f: File | undefined) => void;
+}) {
+  return <label className="hx-field"><span>{label}</span>
+    <input className="file-field" type="file" disabled={disabled}
+      onChange={(e) => { onPick(e.target.files?.[0]); e.target.value = ''; }} />
+    <small className="hx-muted">{path ? `Enviado: ${path.split('/').pop()}` : 'Nenhum arquivo enviado'}</small>
+  </label>;
+}
+
 export function Configuracoes({ conta, onContaAtualizada }: {
   conta: Conta;
   onContaAtualizada: (patch: Partial<Conta>) => void;
@@ -50,18 +84,36 @@ export function Configuracoes({ conta, onContaAtualizada }: {
   const [erroCarga, setErroCarga] = useState('');
   const [msgErro, setMsgErro] = useState('');
   const [aviso, setAviso] = useState('');
-  const [publico, setPublico] = useState(conta.publico_geral);
-  const [tom, setTom] = useState(conta.tom_de_voz);
-  const [formatos, setFormatos] = useState<Formato[]>([]);
-  const [itens, setItens] = useState<Record<string, ItemFormato>>({});
-  const [fontes, setFontes] = useState<Fonte[]>([]);
+  const [secao, setSecao] = useState('marca');
+
+  const [marca, setMarca] = useState({ publico: conta.publico_geral, tom: conta.tom_de_voz });
+  const [ident, setIdent] = useState<Identidade>(IDENT_VAZIA);
+  const [redes, setRedes] = useState<Record<string, Rede>>(redesVazias);
   const [personas, setPersonas] = useState<Persona[]>([]);
+  const [removidas, setRemovidas] = useState<string[]>([]);
+  const [formatos, setFormatos] = useState<Formato[]>([]);
+  const [itens, setItens] = useState<Record<string, boolean>>({});
+  const [fontes, setFontes] = useState<Fonte[]>([]);
   const [limites, setLimites] = useState<Limites>(LIMITES_PADRAO);
   const [rotina, setRotina] = useState<Rotina>(ROTINA_PADRAO);
   const [teto, setTeto] = useState('');
   const [novaFonte, setNovaFonte] = useState({ nome: '', url: '' });
-  const [novaPersona, setNovaPersona] = useState({ nome: '', descricao: '' });
   const [salvando, setSalvando] = useState(false);
+  const [snap, setSnap] = useState<Record<string, any>>({});
+
+  const estadoDe = (s: string): any => {
+    if (s === 'marca') return { publico: marca.publico, tom: marca.tom };
+    if (s === 'identidade') return ident;
+    if (s === 'redes') return redes;
+    if (s === 'personas') return { personas, removidas };
+    if (s === 'formatos') return itens;
+    if (s === 'limites') return { limites, rotina, teto };
+    return null;
+  };
+
+  const secaoSuja = (s: string) => s !== 'fontes' && !!snap[s] &&
+    JSON.stringify(estadoDe(s)) !== JSON.stringify(snap[s]);
+  const sujo = secaoSuja(secao);
 
   const carregar = async () => {
     if (!supabase) {
@@ -72,31 +124,63 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     setCarregando(true);
     setErroCarga('');
     try {
-      const [adm, fmt, af, fon, per, lim, rot] = await Promise.all([
+      const [adm, fmt, af, fon, per, lim, rot, idv, red] = await Promise.all([
         supabase.rpc('is_account_admin', { acc: conta.id }),
         supabase.from('formatos').select('id,canal,formato,tipo,proporcao,ordem').order('ordem'),
-        supabase.from('account_formatos').select('formato_id,ativo,ajuste_canal').eq('account_id', conta.id),
+        supabase.from('account_formatos').select('formato_id,ativo').eq('account_id', conta.id),
         supabase.from('fontes').select('id,nome,url').eq('account_id', conta.id).order('criado_em'),
-        supabase.from('personas').select('id,nome,descricao').eq('account_id', conta.id).order('criado_em'),
+        supabase.from('personas').select('id,nome,descricao,redes').eq('account_id', conta.id).order('criado_em'),
         supabase.from('limites').select('max_versoes_por_peca,teto_gasto_por_pauta_centavos').eq('account_id', conta.id).maybeSingle(),
         supabase.from('rotina_pesquisa').select('frequencia,pautas_por_dia,hora_local,ativa').eq('account_id', conta.id).maybeSingle(),
+        supabase.from('identidade_visual').select('*').eq('account_id', conta.id).maybeSingle(),
+        supabase.from('account_redes').select('rede,perfil,ajuste').eq('account_id', conta.id),
       ]);
-      const falha = [adm, fmt, af, fon, per, lim, rot].map(r => r.error).find(Boolean);
+      const falha = [adm, fmt, af, fon, per, lim, rot, idv, red].map(r => r.error).find(Boolean);
       if (falha) throw falha;
 
       setAdmin(!!adm.data);
       const lista = (fmt.data || []) as Formato[];
-      const mapa: Record<string, ItemFormato> = {};
-      lista.forEach(f => { mapa[f.id] = { formato_id: f.id, ativo: true, ajuste_canal: '' }; });
-      (af.data || []).forEach((i: any) => { if (mapa[i.formato_id]) mapa[i.formato_id] = i; });
+      const mapa: Record<string, boolean> = {};
+      lista.forEach(f => { mapa[f.id] = true; });
+      (af.data || []).forEach((i: any) => { mapa[i.formato_id] = !!i.ativo; });
       setFormatos(lista);
       setItens(mapa);
       setFontes((fon.data || []) as Fonte[]);
-      setPersonas((per.data || []) as Persona[]);
-      setLimites((lim.data || LIMITES_PADRAO) as Limites);
+
+      const pessoas = ((per.data || []) as any[]).map(p => ({
+        id: p.id, nome: p.nome, descricao: p.descricao,
+        redes: Array.isArray(p.redes) && p.redes.length ? p.redes : [...REDES],
+      })) as Persona[];
+      setPersonas(pessoas);
+      setRemovidas([]);
+
+      const lim2 = (lim.data || LIMITES_PADRAO) as Limites;
+      setLimites(lim2);
       const r = (rot.data || ROTINA_PADRAO) as Rotina;
       setRotina({ ...r, hora_local: String(r.hora_local || '07:00').slice(0, 5) });
-      setTeto(centavosParaReais((lim.data as Limites | null)?.teto_gasto_por_pauta_centavos ?? null));
+      setTeto(centavosParaReais(lim2.teto_gasto_por_pauta_centavos));
+
+      const identidade = Object.fromEntries(
+        Object.entries(IDENT_VAZIA).map(([k, v]) => [k, (idv.data as any)?.[k] ?? v]),
+      ) as Identidade;
+      setIdent(identidade);
+
+      const mapaRedes = redesVazias();
+      (red.data || []).forEach((r2: any) => {
+        if (mapaRedes[r2.rede]) mapaRedes[r2.rede] = { perfil: r2.perfil || '', ajuste: r2.ajuste || '' };
+      });
+      setRedes(mapaRedes);
+
+      setSnap({
+        marca: JSON.parse(JSON.stringify({ publico: conta.publico_geral, tom: conta.tom_de_voz })),
+        identidade: JSON.parse(JSON.stringify(identidade)),
+        redes: JSON.parse(JSON.stringify(mapaRedes)),
+        personas: JSON.parse(JSON.stringify({ personas: pessoas, removidas: [] })),
+        formatos: JSON.parse(JSON.stringify(mapa)),
+        limites: JSON.parse(JSON.stringify({
+          limites: lim2, rotina: { ...r, hora_local: String(r.hora_local || '07:00').slice(0, 5) }, teto: centavosParaReais(lim2.teto_gasto_por_pauta_centavos),
+        })),
+      });
     } catch (e: any) {
       setErroCarga(erroPt(e?.message || 'Não foi possível carregar as configurações.'));
     }
@@ -105,38 +189,149 @@ export function Configuracoes({ conta, onContaAtualizada }: {
 
   useEffect(() => { carregar(); }, [conta.id]);
 
+  // Avisa reload, fechamento de aba e cliques no menu lateral.
+  useEffect(() => {
+    saida.ativo = admin && sujo;
+    return () => { saida.ativo = false; };
+  }, [admin, sujo]);
+
+  useEffect(() => {
+    const h = (e: BeforeUnloadEvent) => {
+      if (admin && sujo) { e.preventDefault(); e.returnValue = ''; }
+    };
+    window.addEventListener('beforeunload', h);
+    return () => window.removeEventListener('beforeunload', h);
+  }, [admin, sujo]);
+
+  const descartar = (s = secao) => {
+    const v = snap[s];
+    if (!v) return;
+    const c = (o: any) => JSON.parse(JSON.stringify(o));
+    if (s === 'marca') setMarca(c(v));
+    else if (s === 'identidade') setIdent(c(v));
+    else if (s === 'redes') setRedes(c(v));
+    else if (s === 'personas') { setPersonas(c(v.personas)); setRemovidas([]); }
+    else if (s === 'formatos') setItens(c(v));
+    else if (s === 'limites') { setLimites(c(v.limites)); setRotina(c(v.rotina)); setTeto(v.teto); }
+    setMsgErro('');
+  };
+
+  const trocarSecao = (s: string) => {
+    if (s === secao) return;
+    if (sujo && !window.confirm('Há alterações não salvas. Sair assim mesmo?')) return;
+    if (sujo) descartar();
+    setAviso('');
+    setMsgErro('');
+    setSecao(s);
+  };
+
+  const enviar = async (campo: keyof Identidade, file: File | undefined) => {
+    if (!supabase || !admin || !file) return;
+    setMsgErro('');
+    setAviso('');
+    const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
+    const path = `${conta.id}/${campo}.${ext}`;
+    const { error } = await supabase.storage.from('marca').upload(path, file, { upsert: true, contentType: file.type || undefined });
+    if (error) setMsgErro(erroPt(error.message));
+    else {
+      setIdent(i => ({ ...i, [campo]: path }));
+      setAviso('Arquivo enviado. Salve a seção para guardar.');
+    }
+  };
+
+  const mudarPersona = (i: number, patch: Partial<Persona>) => {
+    setPersonas(ps => ps.map((p, k) => (k === i ? { ...p, ...patch } : p)));
+  };
+
+  const adicionarPersona = () => {
+    setPersonas(ps => [...ps, {
+      id: `nova-${Date.now()}-${ps.length}`, nome: '', descricao: '', redes: [...REDES],
+    }]);
+  };
+
+  const removerPersona = (i: number) => {
+    const p = personas[i];
+    if (!p.id.startsWith('nova-')) setRemovidas(r => [...r, p.id]);
+    setPersonas(ps => ps.filter((_, k) => k !== i));
+  };
+
   const salvar = async () => {
     if (!supabase || !admin) return;
     setSalvando(true);
     setMsgErro('');
     setAviso('');
-    const max = Math.min(20, Math.max(1, Number(limites.max_versoes_por_peca) || 3));
-    const [r1, r2, r3, r4] = await Promise.all([
-      supabase.from('accounts').update({ publico_geral: publico, tom_de_voz: tom }).eq('id', conta.id),
-      supabase.from('limites').upsert({
-        account_id: conta.id,
-        max_versoes_por_peca: max,
-        teto_gasto_por_pauta_centavos: reaisParaCentavos(teto),
-      }, { onConflict: 'account_id' }),
-      supabase.from('rotina_pesquisa').upsert({
-        account_id: conta.id,
-        frequencia: rotina.frequencia,
-        pautas_por_dia: Math.min(20, Math.max(1, Number(rotina.pautas_por_dia) || 1)),
-        hora_local: rotina.hora_local || '07:00',
-        ativa: rotina.ativa,
-      }, { onConflict: 'account_id' }),
-      supabase.from('account_formatos').upsert(formatos.map(f => ({
-        account_id: conta.id,
-        formato_id: f.id,
-        ativo: itens[f.id]?.ativo ?? true,
-        ajuste_canal: itens[f.id]?.ajuste_canal ?? '',
-      })), { onConflict: 'account_id,formato_id' }),
-    ]);
-    const falha = [r1, r2, r3, r4].find(r => r.error)?.error;
-    if (falha) setMsgErro(erroPt(falha.message));
-    else {
+    try {
+      if (secao === 'marca') {
+        const { error } = await supabase.from('accounts')
+          .update({ publico_geral: marca.publico, tom_de_voz: marca.tom }).eq('id', conta.id);
+        if (error) throw error;
+        onContaAtualizada({ publico_geral: marca.publico, tom_de_voz: marca.tom });
+      } else if (secao === 'identidade') {
+        const { error } = await supabase.from('identidade_visual').upsert({
+          account_id: conta.id, ...ident, atualizado_em: new Date().toISOString(),
+        }, { onConflict: 'account_id' });
+        if (error) throw error;
+      } else if (secao === 'redes') {
+        const linhas = REDES.map(r => ({
+          account_id: conta.id, rede: r,
+          perfil: (redes[r]?.perfil || '').trim(),
+          ajuste: (redes[r]?.ajuste || '').trim(),
+        }));
+        const com = linhas.filter(l => l.perfil || l.ajuste);
+        const sem = linhas.filter(l => !l.perfil && !l.ajuste).map(l => l.rede);
+        if (com.length) {
+          const { error } = await supabase.from('account_redes').upsert(com, { onConflict: 'account_id,rede' });
+          if (error) throw error;
+        }
+        if (sem.length) {
+          const { error } = await supabase.from('account_redes').delete()
+            .eq('account_id', conta.id).in('rede', sem);
+          if (error) throw error;
+        }
+      } else if (secao === 'personas') {
+        const semNome = personas.find(p => !p.nome.trim());
+        if (semNome) { setMsgErro('Toda persona precisa de nome.'); setSalvando(false); return; }
+        const semRede = personas.find(p => !p.redes.length);
+        if (semRede) { setMsgErro(`A persona "${semRede.nome.trim()}" precisa de pelo menos uma rede.`); setSalvando(false); return; }
+        if (removidas.length) {
+          const { error } = await supabase.from('personas').delete()
+            .eq('account_id', conta.id).in('id', removidas);
+          if (error) throw error;
+        }
+        for (const p of personas) {
+          const base = { nome: p.nome.trim(), descricao: p.descricao.trim(), redes: p.redes };
+          const { error } = p.id.startsWith('nova-')
+            ? await supabase.from('personas').insert({ account_id: conta.id, ...base })
+            : await supabase.from('personas').update(base).eq('id', p.id).eq('account_id', conta.id);
+          if (error) throw error;
+        }
+        await carregar();
+      } else if (secao === 'formatos') {
+        const { error } = await supabase.from('account_formatos').upsert(formatos.map(f => ({
+          account_id: conta.id, formato_id: f.id, ativo: itens[f.id] ?? true,
+        })), { onConflict: 'account_id,formato_id' });
+        if (error) throw error;
+      } else if (secao === 'limites') {
+        const max = Math.min(20, Math.max(1, Number(limites.max_versoes_por_peca) || 3));
+        const r1 = await supabase.from('limites').upsert({
+          account_id: conta.id, max_versoes_por_peca: max,
+          teto_gasto_por_pauta_centavos: reaisParaCentavos(teto),
+        }, { onConflict: 'account_id' });
+        if (r1.error) throw r1.error;
+        const r2 = await supabase.from('rotina_pesquisa').upsert({
+          account_id: conta.id, frequencia: rotina.frequencia,
+          pautas_por_dia: Math.min(20, Math.max(1, Number(rotina.pautas_por_dia) || 1)),
+          hora_local: rotina.hora_local || '07:00', ativa: rotina.ativa,
+        }, { onConflict: 'account_id' });
+        if (r2.error) throw r2.error;
+      }
+      if (secao !== 'personas') {
+        setSnap(s => ({ ...s, [secao]: JSON.parse(JSON.stringify(estadoDe(secao))) }));
+      }
       setAviso('Configurações salvas.');
-      onContaAtualizada({ publico_geral: publico, tom_de_voz: tom });
+      saida.ativo = false;
+    } catch (e: any) {
+      setMsgErro(erroPt(e?.message || 'Não foi possível salvar.'));
     }
     setSalvando(false);
   };
@@ -168,33 +363,6 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     }
   };
 
-  const adicionarPersona = async () => {
-    if (!supabase || !admin || !novaPersona.nome.trim()) return;
-    setMsgErro('');
-    setAviso('');
-    const { data, error } = await supabase.from('personas')
-      .insert({ account_id: conta.id, nome: novaPersona.nome.trim(), descricao: novaPersona.descricao.trim() })
-      .select('id,nome,descricao').single();
-    if (error) setMsgErro(erroPt(error.message));
-    else {
-      setPersonas([...personas, data as Persona]);
-      setNovaPersona({ nome: '', descricao: '' });
-      setAviso('Persona adicionada.');
-    }
-  };
-
-  const removerPersona = async (id: string) => {
-    if (!supabase || !admin) return;
-    setMsgErro('');
-    setAviso('');
-    const { error } = await supabase.from('personas').delete().eq('id', id).eq('account_id', conta.id);
-    if (error) setMsgErro(erroPt(error.message));
-    else {
-      setPersonas(personas.filter(p => p.id !== id));
-      setAviso('Persona removida.');
-    }
-  };
-
   if (carregando) return <div className="hx-page"><p className="hx-muted">Carregando configurações...</p></div>;
 
   if (erroCarga) return <div className="hx-page"><div className="hx-card">
@@ -202,94 +370,149 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     <FileButton variant="secondary" compact onClick={carregar}>Tentar de novo</FileButton>
   </div></div>;
 
-  return <div className="hx-page">
+  return <div className="hx-page hx-wide">
     {!admin && <Caption>Você pode ver as configurações desta conta. Só o admin edita.</Caption>}
 
-    <Group label="Marca" heading="Marca e canais">
-      <Caption>Quem acessa a conta lê. Só o admin edita.</Caption>
-      <Campo label="Nome da conta" value={conta.nome} onChange={() => {}} disabled />
-      <Area label="Quem é o público" value={publico} onChange={setPublico} disabled={!admin} />
-      <Area label="Tom de voz" value={tom} onChange={setTom} disabled={!admin} />
-    </Group>
+    <div className="hx-cfg-lay">
+      <nav className="hx-cfg-nav" aria-label="Seções das configurações">
+        {SECOES.map(s => <button key={s.id} type="button"
+          className={secao === s.id ? 'is-on' : ''} aria-current={secao === s.id ? 'page' : undefined}
+          onClick={() => trocarSecao(s.id)}>{s.label}</button>)}
+      </nav>
 
-    <Group label="Formatos" heading="Formatos da conta">
-      <Caption>Ligue e desligue os formatos desta conta. O ajuste vale só para esta conta.</Caption>
-      {formatos.map(f => {
-        const item = itens[f.id];
-        return <div key={f.id} className="hx-card">
-          <div className="hx-rowtop">
-            <strong>{f.canal}, {f.formato}</strong>
-            <FileButton variant="secondary" compact selected={!!item?.ativo} disabled={!admin}
-              onClick={() => setItens({ ...itens, [f.id]: { ...(item || { formato_id: f.id, ativo: true, ajuste_canal: '' }), ativo: !item?.ativo } })}>
-              {item?.ativo ? 'Ativo' : 'Inativo'}
+      <div className="hx-cfg-body">
+        {secao === 'marca' && <Group heading="Marca">
+          <Caption>Quem acessa a conta lê. Só o admin edita.</Caption>
+          <Campo label="Nome da conta" value={conta.nome} onChange={() => {}} disabled />
+          <Area label="Quem é o público" value={marca.publico} onChange={(v) => setMarca({ ...marca, publico: v })} disabled={!admin} />
+          <Area label="Tom de voz" value={marca.tom} onChange={(v) => setMarca({ ...marca, tom: v })} disabled={!admin} />
+        </Group>}
+
+        {secao === 'identidade' && <Group heading="Identidade visual">
+          <Caption>Cores, fontes e arquivos da marca. Operador só lê.</Caption>
+          <label className="hx-field"><span>Cor primária</span>
+            <span className="hx-cor">
+              <input type="color" value={ident.cor_primaria || '#ffffff'} disabled={!admin}
+                onChange={(e) => setIdent({ ...ident, cor_primaria: e.target.value })} />
+              <input className="file-field" type="text" placeholder="#RRGGBB" value={ident.cor_primaria} disabled={!admin}
+                onChange={(e) => setIdent({ ...ident, cor_primaria: e.target.value })} />
+            </span>
+          </label>
+          <label className="hx-field"><span>Cor secundária</span>
+            <span className="hx-cor">
+              <input type="color" value={ident.cor_secundaria || '#ffffff'} disabled={!admin}
+                onChange={(e) => setIdent({ ...ident, cor_secundaria: e.target.value })} />
+              <input className="file-field" type="text" placeholder="#RRGGBB" value={ident.cor_secundaria} disabled={!admin}
+                onChange={(e) => setIdent({ ...ident, cor_secundaria: e.target.value })} />
+            </span>
+          </label>
+          <Campo label="Fonte do título" value={ident.fonte_titulo} onChange={(v) => setIdent({ ...ident, fonte_titulo: v })} disabled={!admin} />
+          <Campo label="Fonte do texto" value={ident.fonte_texto} onChange={(v) => setIdent({ ...ident, fonte_texto: v })} disabled={!admin} />
+          <Area label="Regras de uso da marca" value={ident.regras} onChange={(v) => setIdent({ ...ident, regras: v })} disabled={!admin} />
+          <Arquivo label="Logo" path={ident.logo_path} disabled={!admin} onPick={(f) => enviar('logo_path', f)} />
+          <Arquivo label="Logo clara" path={ident.logo_clara_path} disabled={!admin} onPick={(f) => enviar('logo_clara_path', f)} />
+          <Arquivo label="Imagem de apoio" path={ident.imagem_path} disabled={!admin} onPick={(f) => enviar('imagem_path', f)} />
+          <Arquivo label="Arquivo da fonte" path={ident.fonte_arquivo_path} disabled={!admin} onPick={(f) => enviar('fonte_arquivo_path', f)} />
+        </Group>}
+
+        {secao === 'redes' && <Group heading="Redes">
+          <Caption>O tom de voz geral é o da seção Marca. Aqui entra só o que muda nesta rede.</Caption>
+          {REDES.map(r => <div key={r} className="hx-card">
+            <strong>{rotuloRede(r)}</strong>
+            <Campo label="Perfil (link ou @)" value={redes[r]?.perfil || ''} disabled={!admin}
+              onChange={(v) => setRedes({ ...redes, [r]: { ...(redes[r] || { ajuste: '' }), perfil: v } })} />
+            <Area label="Ajuste de tom e público nesta rede" value={redes[r]?.ajuste || ''} disabled={!admin}
+              onChange={(v) => setRedes({ ...redes, [r]: { ...(redes[r] || { perfil: '' }), ajuste: v } })} />
+          </div>)}
+        </Group>}
+
+        {secao === 'personas' && <Group heading="Personas da conta">
+          <Caption>Quem a conta quer alcançar e em quais redes cada persona vale. Pelo menos uma rede por persona.</Caption>
+          {personas.length === 0 && <p className="hx-muted">Nenhuma persona cadastrada.</p>}
+          {personas.map((p, i) => <div key={p.id} className="hx-card">
+            <Campo label="Nome" value={p.nome} onChange={(v) => mudarPersona(i, { nome: v })} disabled={!admin} />
+            <Area label="Dores e linguagem" value={p.descricao} onChange={(v) => mudarPersona(i, { descricao: v })} disabled={!admin} />
+            <div className="hx-field"><span>Redes onde ela vale</span>
+              <div className="hx-persona-redes">
+                {REDES.map(r => <label key={r} className="hx-check">
+                  <input type="checkbox" checked={p.redes.includes(r)} disabled={!admin}
+                    onChange={(e) => mudarPersona(i, {
+                      redes: e.target.checked ? [...new Set([...p.redes, r])] : p.redes.filter(x => x !== r),
+                    })} />
+                  {rotuloRede(r)}
+                </label>)}
+              </div>
+              {!p.redes.length && <small className="hx-auth-erro">Marque pelo menos uma rede.</small>}
+            </div>
+            {admin && <FileButton variant="ghost" compact onClick={() => removerPersona(i)}>Remover</FileButton>}
+          </div>)}
+          {admin && <FileButton variant="secondary" compact onClick={adicionarPersona}>Adicionar persona</FileButton>}
+        </Group>}
+
+        {secao === 'formatos' && <Group heading="Formatos da conta">
+          <Caption>Ligue e desligue os formatos desta conta. O ajuste de tom e público agora fica na seção Redes.</Caption>
+          {formatos.map(f => {
+            const ativo = itens[f.id] ?? true;
+            return <div key={f.id} className="hx-card">
+              <div className="hx-rowtop">
+                <strong>{f.canal}, {f.formato}</strong>
+                <FileButton variant="secondary" compact selected={ativo} disabled={!admin}
+                  onClick={() => setItens({ ...itens, [f.id]: !ativo })}>
+                  {ativo ? 'Ativo' : 'Inativo'}
+                </FileButton>
+              </div>
+            </div>;
+          })}
+        </Group>}
+
+        {secao === 'fontes' && <Group heading="Fontes da pesquisa">
+          <Caption>Links que a pesquisa pode usar. Só o admin adiciona e remove.</Caption>
+          {fontes.length === 0 && <p className="hx-muted">Nenhuma fonte cadastrada.</p>}
+          {fontes.map(f => <div key={f.id} className="hx-card hx-user">
+            <div><strong>{f.nome}</strong><br /><small className="hx-muted">{f.url || 'Sem link'}</small></div>
+            {admin && <FileButton variant="ghost" compact onClick={() => removerFonte(f.id)}>Remover</FileButton>}
+          </div>)}
+          {admin && <div className="hx-card">
+            <strong>Adicionar fonte</strong>
+            <Campo label="Nome" value={novaFonte.nome} onChange={(v) => setNovaFonte({ ...novaFonte, nome: v })} />
+            <Campo label="Link" value={novaFonte.url} onChange={(v) => setNovaFonte({ ...novaFonte, url: v })} />
+            <FileButton variant="secondary" compact disabled={!novaFonte.nome.trim()} onClick={adicionarFonte}>Adicionar fonte</FileButton>
+          </div>}
+        </Group>}
+
+        {secao === 'limites' && <>
+          <Group heading="Versões e gasto">
+            <Caption>Teto de gasto vazio bloqueia geração paga.</Caption>
+            <Campo type="number" min={1} max={20} label="Máximo de versões por peça" value={String(limites.max_versoes_por_peca)}
+              onChange={(v) => setLimites({ ...limites, max_versoes_por_peca: Number(v) || 1 })} disabled={!admin} />
+            <Campo label="Teto de gasto por pauta, em R$" value={teto} onChange={setTeto} disabled={!admin} />
+          </Group>
+          <Group heading="Rotina de pesquisa">
+            <Caption>Como a pesquisa de pautas roda para esta conta.</Caption>
+            <label className="hx-field"><span>Frequência</span>
+              <select className="file-field" value={rotina.frequencia} disabled={!admin} onChange={(e) => setRotina({ ...rotina, frequencia: e.target.value })}>
+                <option value="todo_dia">Todo dia</option>
+                <option value="dias_uteis">Dias úteis</option>
+                <option value="semanal">Semanal</option>
+              </select>
+            </label>
+            <Campo type="number" min={1} max={20} label="Pautas por dia" value={String(rotina.pautas_por_dia)}
+              onChange={(v) => setRotina({ ...rotina, pautas_por_dia: Number(v) || 1 })} disabled={!admin} />
+            <Campo type="time" label="Horário" value={rotina.hora_local} onChange={(v) => setRotina({ ...rotina, hora_local: v })} disabled={!admin} />
+            <FileButton variant="secondary" compact selected={rotina.ativa} disabled={!admin} onClick={() => setRotina({ ...rotina, ativa: !rotina.ativa })}>
+              {rotina.ativa ? 'Rotina ativa' : 'Rotina inativa'}
             </FileButton>
-          </div>
-          <Campo label="Ajuste de público e tom neste canal" value={item?.ajuste_canal || ''}
-            onChange={(v) => setItens({ ...itens, [f.id]: { ...(item || { formato_id: f.id, ativo: true, ajuste_canal: '' }), ajuste_canal: v } })}
-            disabled={!admin} />
-        </div>;
-      })}
-    </Group>
+          </Group>
+        </>}
 
-    <Group label="Fontes" heading="Fontes da pesquisa">
-      <Caption>Links que a pesquisa pode usar. Só o admin adiciona e remove.</Caption>
-      {fontes.length === 0 && <p className="hx-muted">Nenhuma fonte cadastrada.</p>}
-      {fontes.map(f => <div key={f.id} className="hx-card hx-user">
-        <div><strong>{f.nome}</strong><br /><small className="hx-muted">{f.url || 'Sem link'}</small></div>
-        {admin && <FileButton variant="ghost" compact onClick={() => removerFonte(f.id)}>Remover</FileButton>}
-      </div>)}
-      {admin && <div className="hx-card">
-        <strong>Adicionar fonte</strong>
-        <Campo label="Nome" value={novaFonte.nome} onChange={(v) => setNovaFonte({ ...novaFonte, nome: v })} />
-        <Campo label="Link" value={novaFonte.url} onChange={(v) => setNovaFonte({ ...novaFonte, url: v })} />
-        <FileButton variant="secondary" compact disabled={!novaFonte.nome.trim()} onClick={adicionarFonte}>Adicionar fonte</FileButton>
-      </div>}
-    </Group>
-
-    <Group label="Personas" heading="Personas da conta">
-      <Caption>Quem a conta quer alcançar. Só o admin adiciona e remove.</Caption>
-      {personas.length === 0 && <p className="hx-muted">Nenhuma persona cadastrada.</p>}
-      {personas.map(p => <div key={p.id} className="hx-card hx-user">
-        <div><strong>{p.nome}</strong><br /><small className="hx-muted">{p.descricao || 'Sem descrição'}</small></div>
-        {admin && <FileButton variant="ghost" compact onClick={() => removerPersona(p.id)}>Remover</FileButton>}
-      </div>)}
-      {admin && <div className="hx-card">
-        <strong>Adicionar persona</strong>
-        <Campo label="Nome" value={novaPersona.nome} onChange={(v) => setNovaPersona({ ...novaPersona, nome: v })} />
-        <Area label="Dores e linguagem" value={novaPersona.descricao} onChange={(v) => setNovaPersona({ ...novaPersona, descricao: v })} />
-        <FileButton variant="secondary" compact disabled={!novaPersona.nome.trim()} onClick={adicionarPersona}>Adicionar persona</FileButton>
-      </div>}
-    </Group>
-
-    <Group label="Limites" heading="Versões e gasto">
-      <Caption>O limite de versões vale por peça. Teto de gasto vazio bloqueia geração paga.</Caption>
-      <Campo type="number" min={1} max={20} label="Máximo de versões por peça" value={String(limites.max_versoes_por_peca)}
-        onChange={(v) => setLimites({ ...limites, max_versoes_por_peca: Number(v) || 1 })} disabled={!admin} />
-      <Campo label="Teto de gasto por pauta, em R$" value={teto} onChange={setTeto} disabled={!admin} />
-    </Group>
-
-    <Group label="Rotina" heading="Rotina de pesquisa">
-      <Caption>Como a pesquisa de pautas roda para esta conta.</Caption>
-      <label className="hx-field"><span>Frequência</span>
-        <select className="file-field" value={rotina.frequencia} disabled={!admin} onChange={(e) => setRotina({ ...rotina, frequencia: e.target.value })}>
-          <option value="todo_dia">Todo dia</option>
-          <option value="dias_uteis">Dias úteis</option>
-          <option value="semanal">Semanal</option>
-        </select>
-      </label>
-      <Campo type="number" min={1} max={20} label="Pautas por dia" value={String(rotina.pautas_por_dia)}
-        onChange={(v) => setRotina({ ...rotina, pautas_por_dia: Number(v) || 1 })} disabled={!admin} />
-      <Campo type="time" label="Horário" value={rotina.hora_local} onChange={(v) => setRotina({ ...rotina, hora_local: v })} disabled={!admin} />
-      <FileButton variant="secondary" compact selected={rotina.ativa} disabled={!admin} onClick={() => setRotina({ ...rotina, ativa: !rotina.ativa })}>
-        {rotina.ativa ? 'Rotina ativa' : 'Rotina inativa'}
-      </FileButton>
-    </Group>
-
-    {admin && <div className="hx-final-bar">
-      <FileButton variant="primary" disabled={salvando} onClick={salvar}>{salvando ? 'Salvando...' : 'Salvar configurações'}</FileButton>
-      {aviso && <p role="status" className="hx-status">{aviso}</p>}
-      {msgErro && <p role="alert" className="hx-auth-erro">{msgErro}</p>}
-    </div>}
-    {!admin && msgErro && <p role="alert" className="hx-auth-erro">{msgErro}</p>}
+        {admin && sujo && <div className="hx-save-bar" role="region" aria-label="Alterações não salvas">
+          <p>Você tem alterações não salvas</p>
+          <FileButton variant="primary" disabled={salvando} onClick={salvar}>{salvando ? 'Salvando...' : 'Salvar'}</FileButton>
+          <FileButton variant="secondary" disabled={salvando} onClick={() => descartar()}>Descartar</FileButton>
+        </div>}
+        {aviso && <p role="status" className="hx-status">{aviso}</p>}
+        {msgErro && <p role="alert" className="hx-auth-erro">{msgErro}</p>}
+      </div>
+    </div>
   </div>;
 }

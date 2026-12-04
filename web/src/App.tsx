@@ -10,8 +10,9 @@ import { PecasBanco } from './pecasBanco';
 import { HojeBanco } from './hojeBanco';
 import { PautasBanco } from './pautasBanco';
 import { CalendarioBanco } from './calendarioBanco';
+import { confirmarSaida } from './saida';
 import { CopyButton } from './ui';
-import { Callout, Caption, ChoiceRow, Closing, Facts, FileButton, Group, TextField } from './ui';
+import { Callout, Caption, ChoiceRow, Facts, FileButton, Group, TextField } from './ui';
 import logoBranco from './img/logo-branco.png';
 import simbolo from './img/simbolo.png';
 import { CATALOGO0, ENTREGAS0, PAUTAS0, PUBLICO0, SLIDES8 } from './data';
@@ -899,10 +900,9 @@ export function App({ session }: { session: Session }) {
                     <button type="button" className="hx-close" aria-label="Fechar menu" onClick={fecha}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M6 6l12 12M18 6L6 18" /></svg></button>
                 </div>
                 <nav className="hx-nav" aria-label="Seções">
-                    {itens.map(([to, rot, end, ico]) => <NavLink key={to} to={to} end={end} onClick={fecha}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ico}</svg><span className="hx-nav-t">{rot}</span>{rot === 'Peças' && selo > 0 && <span className="hx-nav-n" aria-label={`${selo} pedem sua ação`}>{selo}</span>}</NavLink>)}
+                    {itens.map(([to, rot, end, ico]) => <NavLink key={to} to={to} end={end} onClick={(e) => { if (to !== caminho && !confirmarSaida(e)) return; fecha(); }}><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ico}</svg><span className="hx-nav-t">{rot}</span>{rot === 'Peças' && selo > 0 && <span className="hx-nav-n" aria-label={`${selo} pedem sua ação`}>{selo}</span>}</NavLink>)}
                 </nav>
                 <div className="hx-side-foot">
-                    <span className="hx-pill">Protótipo simulado</span>
                     <p className="hx-muted hx-auth-user">{session.user.email}</p>
                     <button type="button" className="hx-btn" data-variant="ghost" data-compact="true" onClick={() => supabase?.auth.signOut()}>Sair</button>
                 </div>
@@ -917,7 +917,7 @@ export function App({ session }: { session: Session }) {
                         </select></label>
                     <label className="hx-who"><span>Ver como</span>
                         <select className="file-field" aria-label="Ver como usuário" value={usuario.id} onChange={(e) => setUid(e.target.value)}>{usuarios.map(u => <option key={u.id} value={u.id}>{u.nome}</option>)}</select></label>
-                    <Link to="/nova" className="hx-btn hx-btn-new" data-variant="primary" data-compact="true">+ Novo tema</Link>
+                    <Link to="/nova" className="hx-btn hx-btn-new" data-variant="primary" data-compact="true" onClick={(e) => { if (!confirmarSaida(e)) return; }}>+ Novo tema</Link>
                 </header>
                 <main className="hx-content" data-r={loc.pathname}>
                     <div className="hx-pagehead"><h1>{tit}</h1><p>{sub}</p></div>
@@ -929,7 +929,6 @@ export function App({ session }: { session: Session }) {
                         <Route path="/nova" element={<NovoTema key={conta.id} conta={conta} />} />
                         <Route path="/config" element={<Configuracoes key={conta.id} conta={conta} onContaAtualizada={(patch) => setContas(cs => cs.map(c => c.id === conta.id ? { ...c, ...patch } : c))} />} />
                     </Routes>
-                    <Closing>Protótipo: nada foi gerado, enviado ou publicado. Mudanças ficam só nesta página aberta.</Closing>
                 </main>
             </div>
         </div>

@@ -4,6 +4,10 @@ import type { Session } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import logoNormal from './img/logo-normal.png';
 
+// Cadastro aberto para o público? Hoje não: as contas são criadas pelo admin.
+// O código do fluxo continua aqui para reabrir depois.
+const CADASTRO_ABERTO: boolean = false;
+
 function traduz(msg: string) {
   const m: Record<string, string> = {
     'Invalid login credentials': 'E-mail ou senha incorretos.',
@@ -67,9 +71,9 @@ function Login() {
         </form>}
       {erro && <p className="hx-auth-erro" role="alert">{erro}</p>}
       {msg && <p className="hx-status" role="status">{msg}</p>}
-      <button type="button" className="hx-btn hx-auth-toggle" data-variant="ghost" data-compact="true" onClick={trocar}>
+      {CADASTRO_ABERTO && <button type="button" className="hx-btn hx-auth-toggle" data-variant="ghost" data-compact="true" onClick={trocar}>
         {modo === 'entrar' ? 'Ainda não tem conta? Criar conta' : 'Já tem conta? Entrar'}
-      </button>
+      </button>}
     </main>
   </div>;
 }

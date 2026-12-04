@@ -4,15 +4,28 @@ import type { Conta } from './contas';
 import { carregarPecas } from './dados';
 import { Caption, FileButton } from './ui';
 
+const MESES = ['janeiro', 'fevereiro', 'março', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
+
 export function CalendarioBanco({ conta }: { conta: Conta }) {
   const hoje = new Date();
-  const [ano] = useState(hoje.getFullYear());
-  const [mes] = useState(hoje.getMonth());
+  const [ano, setAno] = useState(hoje.getFullYear());
+  const [mes, setMes] = useState(hoje.getMonth());
   const [pecas, setPecas] = useState<any[]>([]);
   const [pautas, setPautas] = useState<any[]>([]);
   const [linhas, setLinhas] = useState<any[]>([]);
   const [aba, setAba] = useState('cal');
   const [erro, setErro] = useState('');
+
+  const mudarMes = (d: number) => {
+    const t = new Date(ano, mes + d, 1);
+    setAno(t.getFullYear());
+    setMes(t.getMonth());
+  };
+  const irHoje = () => {
+    const h = new Date();
+    setAno(h.getFullYear());
+    setMes(h.getMonth());
+  };
 
   useEffect(() => {
     let vivo = true;
@@ -43,6 +56,12 @@ export function CalendarioBanco({ conta }: { conta: Conta }) {
     <div className="hx-tabs" role="tablist" aria-label="Calendário e matriz">
       <button type="button" role="tab" className={'hx-tab' + (aba === 'cal' ? ' is-on' : '')} aria-selected={aba === 'cal'} onClick={() => setAba('cal')}>Calendário</button>
       <button type="button" role="tab" className={'hx-tab' + (aba === 'mat' ? ' is-on' : '')} aria-selected={aba === 'mat'} onClick={() => setAba('mat')}>Matriz do mês</button>
+    </div>
+    <div className="hx-cal-nav">
+      <FileButton variant="secondary" compact onClick={() => mudarMes(-1)}>← Mês anterior</FileButton>
+      <strong>{MESES[mes]} de {ano}</strong>
+      <FileButton variant="secondary" compact onClick={() => mudarMes(1)}>Próximo mês →</FileButton>
+      <FileButton variant="ghost" compact onClick={irHoje}>Hoje</FileButton>
     </div>
     {erro && <p role="alert" className="hx-auth-erro">{erro}</p>}
     {aba === 'cal' && <>

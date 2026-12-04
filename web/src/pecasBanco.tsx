@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { supabase } from './supabase';
 import type { Conta } from './contas';
 import { carregarPecas } from './dados';
 import type { Formato, Lote, Peca } from './dados';
 import { PecaDetalhe } from './pecaDetalhe';
-import { ChoiceRow } from './ui';
+import { ChoiceRow, FileButton } from './ui';
 
 const ABAS = [
   { id: 'revisar', label: 'Para revisar' },
@@ -13,6 +13,20 @@ const ABAS = [
   { id: 'publicadas', label: 'Publicadas' },
   { id: 'todas', label: 'Todas' },
 ];
+
+const REDES = ['Instagram', 'Facebook', 'LinkedIn', 'YouTube', 'Site e blog'];
+const ESTADOS = [
+  { id: 'em_revisao', label: 'Em revisão' },
+  { id: 'aprovada', label: 'Aguardando publicação' },
+  { id: 'publicada', label: 'Publicada' },
+  { id: 'recusada', label: 'Recusada' },
+];
+const PAGINA = 24;
+
+type ItemGaleria = {
+  id: string; lote_id: string | null; tema: string; formato_id: string; estado: string;
+  rotulo: string; capa: string | null; criada_em: string; rede: string; formato_nome: string;
+};
 
 // Proporção do formato para a arte do card. Sem proporção na tabela, usa o padrão do tipo.
 function ratioDe(f: Formato) {
@@ -25,6 +39,36 @@ function ratioDe(f: Formato) {
 }
 
 const ultimaVersao = (p: Peca) => [...p.peca_versoes].sort((a, b) => b.n - a.n)[0];
+const escaparLike = (s: string) => s.replace(/[\\%_]/g, (m) => '\\' + m);
+
+function erroLegivel(e: any, padrao: string) {
+  const msg = e?.message || '';
+  return /row-level security|permission denied/i.test(msg) ? 'Você não tem permissão para ver as peças desta conta.' : msg || padrao;
+}
+
+type Filtros = { rede: string; estado: string; lote: string; busca: string };
+
+// Consulta da galeria direto na view, com filtro e ordem no servidor.
+function baseGaleria(contaId: string, f: Filtros, contagem = false) {
+  let q = supabase!.from('v_galeria_pecas')
+    .select('id,lote_id,tema,formato_id,estado,rotulo,capa,criada_em,rede,formato_nome',
+      contagem ? { count: 'exact' } : undefined)
+    .eq('account_id', contaId);
+  if (f.rede) q = q.eq('rede', f.rede);
+  if (f.estado) q = q.eq('estado', f.estado);
+  if (f.lote) q = q.eq('lote_id', f.lote);
+  if (f.busca) q = q.ilike('tema', `%${escaparLike(f.busca)}%`);
+  return q.order('criada_em', { ascending: false }).order('id', { ascending: false });
+}
+
+// Contagem por estado para o resumo: respeita rede e tema, não o filtro de estado.
+function contarEstados(contaId: string, rede: string, lote: string, estados: string[]) {
+  let q = supabase!.from('v_galeria_pecas')
+    .select('id', { count: 'exact', head: true }).eq('account_id', contaId);
+  if (rede) q = q.eq('rede', rede);
+  if (lote) q = q.eq('lote_id', lote);
+  return q.in('estado', estados);
+}
 
 export function PecasBanco({ conta }: { conta: Conta }) {
   const [lotes, setLotes] = useState<Lote[]>([]);
@@ -36,7 +80,20 @@ export function PecasBanco({ conta }: { conta: Conta }) {
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
   const [versao, setVersao] = useState(0);
+
+  const [itens, setItens] = useState<ItemGaleria[]>([]);
+  const [total, setTotal] = useState<number | null>(null);
+  const [resumo, setResumo] = useState({ publicada: 0, aprovada: 0, revisao: 0, recusada: 0 });
   const [capas, setCapas] = useState<Record<string, string>>({});
+  const [carregandoGal, setCarregandoGal] = useState(true);
+  const [erroGal, setErroGal] = useState('');
+  const [fRede, setFRede] = useState('');
+  const [fEstado, setFEstado] = useState('');
+  const [fLote, setFLote] = useState('');
+  const [busca, setBusca] = useState('');
+  const [buscaDeb, setBuscaDeb] = useState('');
+  const carregados = useRef(PAGINA);
+  const pedido = useRef(0); // cada carga da primeira página cancela um "Carregar mais" em voo
 
   useEffect(() => {
     let vivo = true;
@@ -52,23 +109,55 @@ export function PecasBanco({ conta }: { conta: Conta }) {
     return () => { vivo = false; };
   }, [conta.id, versao]);
 
-  // Capas por URL assinada, em lote e com validade curta. Sem bucket ou sem arquivo, cai no placeholder.
   useEffect(() => {
-    setCapas({});
+    const t = setTimeout(() => setBuscaDeb(busca.trim()), 300);
+    return () => clearTimeout(t);
+  }, [busca]);
+
+  // Filtro novo volta para a primeira página. Este efeito vem antes do de carga.
+  useEffect(() => { carregados.current = PAGINA; }, [fRede, fEstado, fLote, buscaDeb]);
+
+  useEffect(() => {
     if (!supabase || visao !== 'galeria') return;
-    const caminhos = [...new Set(lotes.flatMap(l => l.pecas.map(p => ultimaVersao(p)?.asset_paths?.[0] || '')).filter(Boolean))];
-    if (!caminhos.length) return;
     let vivo = true;
-    supabase.storage.from('pecas').createSignedUrls(caminhos, 120)
-      .then(({ data }) => {
+    pedido.current += 1;
+    const limite = Math.max(PAGINA, carregados.current);
+    setCarregandoGal(true);
+    setErroGal('');
+    (async () => {
+      try {
+        const filtros = { rede: fRede, estado: fEstado, lote: fLote, busca: buscaDeb };
+        const [pagina, cPub, cApr, cRev, cRec] = await Promise.all([
+          baseGaleria(conta.id, filtros, true).limit(limite),
+          contarEstados(conta.id, fRede, fLote, ['publicada']),
+          contarEstados(conta.id, fRede, fLote, ['aprovada']),
+          contarEstados(conta.id, fRede, fLote, ['criada', 'em_revisao']),
+          contarEstados(conta.id, fRede, fLote, ['recusada']),
+        ]);
         if (!vivo) return;
-        const m: Record<string, string> = {};
-        (data || []).forEach((r: any) => { if (r.signedUrl) m[r.path] = r.signedUrl; });
-        setCapas(m);
-      })
-      .catch(() => undefined);
+        if (pagina.error) throw pagina.error;
+        const linhas = (pagina.data || []) as ItemGaleria[];
+        setItens(linhas);
+        carregados.current = Math.max(PAGINA, linhas.length);
+        setTotal(pagina.count ?? null);
+        setResumo({
+          publicada: cPub.count ?? 0, aprovada: cApr.count ?? 0,
+          revisao: cRev.count ?? 0, recusada: cRec.count ?? 0,
+        });
+        // Peça sem arquivo na versão não tem capa: segue sem arte, mas o loading termina.
+        const caminhos = [...new Set(linhas.map(i => i.capa).filter(Boolean))] as string[];
+        if (!caminhos.length) { setCapas({}); return; }
+        const { data } = await supabase!.storage.from('pecas').createSignedUrls(caminhos, 120);
+        if (!vivo) return;
+        setCapas(Object.fromEntries((data || []).filter(r => r.signedUrl).map(r => [r.path, r.signedUrl as string])));
+      } catch (e: any) {
+        if (vivo) setErroGal(erroLegivel(e, 'Não foi possível carregar a galeria.'));
+      } finally {
+        if (vivo) setCarregandoGal(false);
+      }
+    })();
     return () => { vivo = false; };
-  }, [lotes, visao]);
+  }, [conta.id, visao, fRede, fEstado, fLote, buscaDeb, versao]);
 
   if (sel) return <PecaDetalhe pecaId={sel} formatos={formatos} onVoltar={() => setSel(null)}
     onChange={() => setVersao(v => v + 1)} textoVoltar={visao === 'galeria' ? '← Voltar à galeria' : undefined} />;
@@ -85,60 +174,135 @@ export function PecasBanco({ conta }: { conta: Conta }) {
   const visiveis = lotes.map(l => ({ ...l, pecas: l.pecas.filter(p => filtro(p.estado)) })).filter(l => l.pecas.length);
   const rot = (e: string) => e === 'aprovada' ? 'Aguardando publicação' : e === 'publicada' ? 'Publicada' : e === 'recusada' ? 'Recusada' : 'Em revisão';
   const cls = (e: string) => e === 'aprovada' ? 'aprovada' : e === 'publicada' ? 'entregue' : e === 'recusada' ? 'substituida' : 'aguardando';
-
-  const todas = lotes.flatMap(l => l.pecas);
-  const cont = (estados: string[]) => todas.filter(p => estados.includes(p.estado)).length;
-  const nRecusadas = cont(['recusada']);
-  const resumo = [
-    `${cont(['publicada'])} publicadas`,
-    `${cont(['aprovada'])} aguardando publicação`,
-    `${cont(['criada', 'em_revisao'])} em revisão`,
-  ];
-  if (nRecusadas > 0) resumo.push(`${nRecusadas} ${nRecusadas === 1 ? 'recusada' : 'recusadas'}`);
   const galeria = visao === 'galeria';
+  const temFiltro = !!(fRede || fEstado || fLote || busca);
 
-  return <div className="hx-page hx-pecas">
+  const limparFiltros = () => {
+    setFRede(''); setFEstado(''); setFLote(''); setBusca('');
+  };
+
+  const carregarMais = async () => {
+    if (!supabase || !itens.length || carregandoGal) return;
+    const meu = pedido.current;
+    const ultimo = itens[itens.length - 1];
+    setCarregandoGal(true);
+    setErroGal('');
+    try {
+      const { data, error } = await baseGaleria(conta.id, { rede: fRede, estado: fEstado, lote: fLote, busca: buscaDeb })
+        .or(`criada_em.lt.${ultimo.criada_em},and(criada_em.eq.${ultimo.criada_em},id.lt.${ultimo.id})`)
+        .limit(PAGINA);
+      if (meu !== pedido.current) return; // filtro mudou no meio: a carga nova já refez a lista
+      if (error) throw error;
+      const novos = (data || []) as ItemGaleria[];
+      setItens([...itens, ...novos]);
+      carregados.current = itens.length + novos.length;
+      const caminhos = [...new Set(novos.map(i => i.capa).filter(Boolean))] as string[];
+      if (caminhos.length) {
+        const r = await supabase.storage.from('pecas').createSignedUrls(caminhos, 120);
+        if (meu !== pedido.current) return;
+        const mapa = Object.fromEntries((r.data || []).filter(x => x.signedUrl).map(x => [x.path, x.signedUrl as string]));
+        setCapas(c => ({ ...c, ...mapa }));
+      }
+    } catch (e: any) {
+      if (meu === pedido.current) setErroGal(erroLegivel(e, 'Não foi possível carregar mais peças.'));
+    } finally {
+      if (meu === pedido.current) setCarregandoGal(false);
+    }
+  };
+
+  const resumoTexto = [
+    `${resumo.publicada} publicadas`,
+    `${resumo.aprovada} aguardando publicação`,
+    `${resumo.revisao} em revisão`,
+  ];
+  if (resumo.recusada > 0) resumoTexto.push(`${resumo.recusada} ${resumo.recusada === 1 ? 'recusada' : 'recusadas'}`);
+
+  return <div className="hx-page hx-pecas hx-wide">
     <div className="hx-vtop">
-      <div className="hx-tabs" role="tablist" aria-label="Peças por etapa">
+      {!galeria && <div className="hx-tabs" role="tablist" aria-label="Peças por etapa">
         {ABAS.map(a => <button type="button" role="tab" key={a.id} aria-selected={aba === a.id}
           className={'hx-tab' + (aba === a.id ? ' is-on' : '')} onClick={() => setAba(a.id)}>{a.label}</button>)}
-      </div>
+      </div>}
       <ChoiceRow label="Ver como" options={[{ value: 'lista', label: 'Lista' }, { value: 'galeria', label: 'Galeria' }]}
         value={visao} onChange={(v) => { setVisao(v); if (v === 'galeria') setAba('todas'); }} />
     </div>
-    {visiveis.length === 0 && <div className="hx-card hx-empty"><p>Nenhuma peça nesta aba.</p><Link to="/nova" className="hx-btn" data-variant="primary">+ Novo tema</Link></div>}
-    {galeria && visiveis.length > 0 && <>
-      <p className="hx-gal-sum">{resumo.join(', ')}.</p>
+
+    {galeria && <div className="hx-gfiltros">
+      <label className="hx-field"><span>Rede</span>
+        <select className="file-field" value={fRede} onChange={(e) => setFRede(e.target.value)}>
+          <option value="">Todas</option>
+          {REDES.map(r => <option key={r} value={r}>{r === 'Site e blog' ? 'Blog' : r}</option>)}
+        </select>
+      </label>
+      <label className="hx-field"><span>Estado</span>
+        <select className="file-field" value={fEstado} onChange={(e) => setFEstado(e.target.value)}>
+          <option value="">Todos</option>
+          {ESTADOS.map(e => <option key={e.id} value={e.id}>{e.label}</option>)}
+        </select>
+      </label>
+      <label className="hx-field"><span>Tema</span>
+        <select className="file-field" value={fLote} onChange={(e) => setFLote(e.target.value)}>
+          <option value="">Todos</option>
+          {lotes.map(l => <option key={l.id} value={l.id}>{l.tema}</option>)}
+        </select>
+      </label>
+      <label className="hx-field"><span>Buscar por tema</span>
+        <input type="search" className="file-field" value={busca} placeholder="Buscar por tema"
+          onChange={(e) => setBusca(e.target.value)} />
+      </label>
+      {temFiltro && <FileButton variant="ghost" compact onClick={limparFiltros}>Limpar filtros</FileButton>}
+    </div>}
+
+    {erroGal && <p role="alert" className="hx-auth-erro">{erroGal}</p>}
+
+    {galeria && itens.length > 0 && <>
+      <p className="hx-gal-sum">{resumoTexto.join(', ')}.</p>
+      {total != null && <p className="hx-gal-sum">Mostrando {itens.length} de {total}.</p>}
       <ul className="hx-gal" aria-label="Galeria de peças">
-        {visiveis.flatMap(l => l.pecas.map(p => {
-          const f = formatos[p.formato_id] || { id: p.formato_id, canal: 'Canal', formato: p.formato_id, tipo: 'imagem', proporcao: null };
-          const v = ultimaVersao(p);
-          const caminho = v?.asset_paths?.[0] || '';
-          const url = caminho ? capas[caminho] : undefined;
+        {itens.map(p => {
+          const f = formatos[p.formato_id] ||
+            { id: p.formato_id, canal: p.rede, formato: p.formato_nome, tipo: 'imagem', proporcao: null };
+          const url = p.capa ? capas[p.capa] : undefined;
           return <li key={p.id}>
             <button type="button" className={'hx-gcard hx-g-' + cls(p.estado)} onClick={() => setSel(p.id)}
-              aria-label={`${f.canal}, ${f.formato}, ${rot(p.estado)}`}>
+              title={p.tema} aria-label={`${p.rede}, ${p.formato_nome}, ${p.rotulo}: ${p.tema}`}>
               <span className="hx-artwrap hx-gbox" style={{ aspectRatio: ratioDe(f) }}>
                 {url ? <img src={url} alt="" />
-                  : <span className="hx-art"><span className="hx-art-text">{v?.chamada || 'Arte simulada'}</span><span className="hx-art-bar" /></span>}
+                  : <span className="hx-art"><span className="hx-art-text">Arte simulada</span><span className="hx-art-bar" /></span>}
               </span>
               <span className="hx-gmeta">
-                <span className={'hx-badge s-' + cls(p.estado)}>{rot(p.estado)}</span>
-                <strong>{f.canal}, {f.formato}</strong>
-                <small>{l.tema}</small>
+                <span className={'hx-badge s-' + cls(p.estado)}>{p.rotulo}</span>
+                <small className="hx-grede">{p.rede}, {p.formato_nome}</small>
+                <span className="hx-gtitle">{p.tema}</span>
               </span>
             </button>
           </li>;
-        }))}
+        })}
       </ul>
+      {total != null && itens.length < total && <div className="hx-final-bar">
+        <FileButton variant="secondary" disabled={carregandoGal} onClick={carregarMais}>
+          {carregandoGal ? 'Carregando...' : 'Carregar mais'}
+        </FileButton>
+      </div>}
     </>}
+
+    {galeria && carregandoGal && itens.length === 0 && <p className="hx-muted">Carregando galeria...</p>}
+
+    {galeria && !carregandoGal && !erroGal && itens.length === 0 && <div className="hx-card hx-empty">
+      <p>{temFiltro ? 'Nenhuma peça com esses filtros.' : 'Nenhuma peça ainda. Crie o primeiro tema.'}</p>
+      {temFiltro
+        ? <FileButton variant="secondary" compact onClick={limparFiltros}>Limpar filtros</FileButton>
+        : <Link to="/nova" className="hx-btn" data-variant="primary">+ Novo tema</Link>}
+    </div>}
+
+    {!galeria && visiveis.length === 0 && <div className="hx-card hx-empty"><p>Nenhuma peça nesta aba.</p><Link to="/nova" className="hx-btn" data-variant="primary">+ Novo tema</Link></div>}
+
     {!galeria && visiveis.map(l => {
-      const n = l.pecas.length;
       const todasDoLote = lotes.find(x => x.id === l.id)?.pecas || l.pecas;
-      const total = todasDoLote.length;
+      const totalLote = todasDoLote.length;
       const ap = todasDoLote.filter(p => p.estado === 'aprovada' || p.estado === 'publicada').length;
       return <div key={l.id}>
-        <p className="hx-lote-h"><strong>{l.tema}</strong><small>{total} {total === 1 ? 'peça' : 'peças'} neste tema, {ap} de {total} aprovadas</small></p>
+        <p className="hx-lote-h"><strong>{l.tema}</strong><small>{totalLote} {totalLote === 1 ? 'peça' : 'peças'} neste tema, {ap} de {totalLote} aprovadas</small></p>
         <ul className="hx-plist">
           {l.pecas.map(p => {
             const f = formatos[p.formato_id] || { canal: 'Canal', formato: p.formato_id };
