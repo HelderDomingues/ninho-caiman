@@ -55,3 +55,50 @@ e nenhum custo novo em `uso_eventos`.
   novas; restaurar o check antigo de `jobs.tipo`. Jobs cancelados pela migração ficam
   cancelados (não há como saber quais eram simulados sem a coluna `entrada`).
 - Arquivos novos (`0010_*.sql`) podem ser apagados.
+
+---
+
+# Goal atual: Passo P2, Edge Function `gerar`
+
+Data: 04/12/2026.
+
+## Objetivo
+Processar jobs de texto e imagem por uma Edge Function autenticada, usando a fila
+0010, contexto e RPCs de service role, sem expor conteúdo de job ou secrets.
+
+## Escopo
+- `supabase/functions/gerar/`: CORS limitado ao Netlify e localhost, validação do
+  JWT, recuperação e processamento de até 3 jobs em orçamento de 100 s, sem
+  iniciar job novo a partir de 40 s, Gemini por REST, validação/limpeza, custos
+  e logs sem conteúdo sensível.
+- `0011_geracao_falha_terminal.sql` e teste: falha terminal por RPC service-role
+  e negar leitura de `jobs.saida` a `authenticated`, preservando a view de progresso.
+- `supabase/config.toml`, README da função e atualizações em `AGENTS.md`.
+
+## Fora do escopo
+Chamadas Gemini reais, pagamento, deploy, mudanças no frontend, nas migrações
+0001 a 0010 e publicação em redes sociais. Nenhum commit.
+
+## Comportamentos que não podem quebrar
+RLS por conta, fila `pegar_job`/`concluir_job`/`falhar_job`, gates de imagem,
+limites de gasto, `v_lote_progresso`, leitura de metadados seguros de jobs e
+`jobs.saida` inacessível pelo Data API a usuários autenticados.
+
+## Critérios de aceite
+1. `0011_geracao_falha_terminal_test.sql` passa em PGlite; testes 0004, 0005,
+   0006, 0007, 0009 e 0010 continuam passando.
+2. `deno test` e `deno check index.ts` passam em
+   `supabase/functions/gerar/`.
+3. Todos os cenários Gemini usam `fetch` simulado. Nenhum teste faz chamada real.
+4. `verify_jwt = true`; CORS só autoriza
+   `https://ninho-caiman.netlify.app` e `http://localhost:5173`.
+5. IDs e preços são os confirmados na documentação atual do Google, com link
+   no código e no README; a tarifa de saída é citada exatamente como `$2.50`.
+6. Aplicar e testar a 0011 no Supabase de teste, configurar o secret e confirmar
+   pagamento são ações do Helder antes da primeira chamada real.
+
+## Rollback
+Não aplique a função antes da 0011. Se o deploy precisar ser interrompido,
+despublique/desative `gerar`; se 0011 já tiver sido aplicada, faça eventual
+rollback apenas com nova migração revisada. Não restaure SELECT amplo em `jobs`
+sem decisão explícita, pois isso torna `jobs.saida` visível pela API.

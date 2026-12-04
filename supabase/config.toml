@@ -1,0 +1,4 @@
+project_id = "ninho-caiman"
+
+[functions.gerar]
+verify_jwt = true

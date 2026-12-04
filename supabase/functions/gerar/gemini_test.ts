@@ -1,0 +1,316 @@
+import {
+  chamarGeminiImagem,
+  chamarGeminiTexto,
+  GeminiError,
+  MODELOS_GEMINI,
+} from "./gemini.ts";
+
+function assert(condicao: unknown, nome: string): asserts condicao {
+  if (!condicao) throw new Error(nome);
+}
+
+function assertIgual<T>(obtido: T, esperado: T, nome: string) {
+  if (JSON.stringify(obtido) !== JSON.stringify(esperado)) {
+    throw new Error(
+      `${nome}: esperado ${JSON.stringify(esperado)}, obtido ${
+        JSON.stringify(obtido)
+      }`,
+    );
+  }
+}
+
+Deno.test("texto usa o endpoint documentado, JSON Schema e usageMetadata", async () => {
+  const chamadas: Array<{ url: string; init: RequestInit }> = [];
+  const fetcher: typeof fetch = async (input, init = {}) => {
+    chamadas.push({ url: String(input), init });
+    return Response.json({
+      candidates: [{
+        content: { parts: [{ text: '{"chamada":"ok"}' }] },
+        finishReason: "STOP",
+      }],
+      usageMetadata: {
+        promptTokenCount: 10,
+        candidatesTokenCount: 5,
+        thoughtsTokenCount: 2,
+      },
+    });
+  };
+
+  const resultado = await chamarGeminiTexto(
+    "pedido de teste",
+    "chave-falsa-de-teste",
+    fetcher,
+    1000,
+  );
+  const chamada = chamadas[0];
+  assert(chamada, "fetch deve ser chamada");
+  assert(
+    chamada.url.endsWith(
+      "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+    ),
+    "URL de texto",
+  );
+  const headers = new Headers(chamada.init.headers);
+  assertIgual(
+    headers.get("x-goog-api-key"),
+    "chave-falsa-de-teste",
+    "header Gemini",
+  );
+  assert(
+    !String(chamada.init.body).includes("chave-falsa-de-teste"),
+    "chave não vai no body",
+  );
+  const body = JSON.parse(String(chamada.init.body));
+  assertIgual(
+    body.generationConfig.responseFormat.text.mimeType,
+    "APPLICATION_JSON",
+    "formato JSON",
+  );
+  assertIgual(
+    body.generationConfig.responseFormat.text.schema.type,
+    "object",
+    "schema de resposta",
+  );
+  assertIgual(resultado.texto, '{"chamada":"ok"}', "texto retornado");
+  assertIgual(resultado.usage, {
+    promptTokenCount: 10,
+    candidatesTokenCount: 5,
+    thoughtsTokenCount: 2,
+  }, "usageMetadata");
+});
+
+Deno.test("erros 429, 402 e 400 viram categorias seguras sem corpo bruto", async () => {
+  const fetchStatus = (status: number): typeof fetch => async () =>
+    new Response(
+      JSON.stringify({ error: { message: "conteúdo bruto confidencial" } }),
+      { status },
+    );
+
+  for (
+    const [status, categoria] of [
+      [429, "retryable"],
+      [503, "retryable"],
+      [402, "payment"],
+      [400, "blocked"],
+    ] as const
+  ) {
+    try {
+      await chamarGeminiTexto(
+        "pedido",
+        "chave-falsa-de-teste",
+        fetchStatus(status),
+        1000,
+      );
+      throw new Error(`HTTP ${status} deveria falhar`);
+    } catch (error) {
+      assert(
+        error instanceof GeminiError,
+        `HTTP ${status} deve gerar GeminiError`,
+      );
+      assertIgual(error.categoria, categoria, `categoria HTTP ${status}`);
+      assert(
+        !error.message.includes("conteúdo bruto confidencial"),
+        "body externo não deve vazar",
+      );
+      assert(
+        !error.message.includes("chave-falsa-de-teste"),
+        "chave não deve vazar",
+      );
+    }
+  }
+});
+
+Deno.test("bloqueio safety retornado em HTTP 200 é erro final", async () => {
+  const fetcher: typeof fetch = async () =>
+    Response.json({
+      promptFeedback: { blockReason: "SAFETY" },
+      candidates: [],
+      usageMetadata: { promptTokenCount: 21, candidatesTokenCount: 0 },
+    });
+  try {
+    await chamarGeminiTexto("pedido", "chave-falsa-de-teste", fetcher, 1000);
+    throw new Error("bloqueio deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assertIgual(error.categoria, "blocked", "categoria safety");
+    assertIgual(
+      error.usage?.promptTokenCount,
+      21,
+      "preserva tokens do bloqueio",
+    );
+  }
+});
+
+Deno.test("imagem usa Interactions, 1K e envia referência somente quando fornecida", async () => {
+  const payloads: Record<string, unknown>[] = [];
+  const requests: Array<{ url: string; headers: Headers }> = [];
+  const fetcher: typeof fetch = async (input, init = {}) => {
+    requests.push({ url: String(input), headers: new Headers(init.headers) });
+    payloads.push(JSON.parse(String(init.body)));
+    return Response.json({
+      output_image: { data: btoa("fake-png"), mime_type: "image/png" },
+    });
+  };
+  const reference = {
+    bytes: new Uint8Array([1, 2, 3]),
+    mimeType: "image/jpeg",
+  };
+
+  const conceito = await chamarGeminiImagem(
+    "prompt conceito",
+    "3:4",
+    "chave-falsa-de-teste",
+    fetcher,
+    1000,
+  );
+  const familia = await chamarGeminiImagem(
+    "prompt família",
+    "3:4",
+    "chave-falsa-de-teste",
+    fetcher,
+    1000,
+    reference,
+  );
+  assertIgual(payloads.length, 2, "duas chamadas simuladas");
+  assert(
+    requests.every((request) =>
+      request.url ===
+        "https://generativelanguage.googleapis.com/v1beta/interactions"
+    ),
+    "endpoint de imagem",
+  );
+  assertIgual(
+    requests[0].headers.get("x-goog-api-key"),
+    "chave-falsa-de-teste",
+    "header de API key",
+  );
+  assertIgual(
+    requests[0].headers.get("Api-Revision"),
+    "2026-05-20",
+    "revisão documentada",
+  );
+  assert(
+    !requests[0].url.includes("chave-falsa-de-teste"),
+    "chave não vai na URL",
+  );
+  assert(
+    !String(payloads[0]).includes("chave-falsa-de-teste"),
+    "chave não vai no payload",
+  );
+  assertIgual(payloads[0].model, "gemini-nano-banana-2.1", "modelo imagem");
+  assertIgual(payloads[0].store, false, "Interactions não armazena interação");
+  assertIgual(payloads[0].response_format, {
+    type: "image",
+    mime_type: "image/png",
+    aspect_ratio: "3:4",
+    image_size: "1K",
+  }, "formato e tamanho imagem");
+  assertIgual(
+    (payloads[0].input as unknown[]).length,
+    1,
+    "conceito só envia texto",
+  );
+  assertIgual(
+    (payloads[1].input as unknown[]).length,
+    2,
+    "família envia texto e imagem",
+  );
+  assertIgual(familia.bytes.length, 8, "base64 decodificado");
+  assertIgual(conceito.reportedMimeType, "image/png", "mime reportado");
+});
+
+Deno.test("timeout interrompe fetch externo em vez de esperar indefinidamente", async () => {
+  let viuAbort = false;
+  const fetcher: typeof fetch = (_input, init = {}) =>
+    new Promise((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => {
+        viuAbort = true;
+        reject(new DOMException("aborted", "AbortError"));
+      }, { once: true });
+    });
+  try {
+    await chamarGeminiTexto("pedido", "chave-falsa-de-teste", fetcher, 5);
+    throw new Error("timeout deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "timeout deve ser GeminiError");
+    assertIgual(error.categoria, "retryable", "timeout retryable");
+    assert(viuAbort, "AbortController deve interromper fetch");
+  }
+});
+
+Deno.test("timeout cobre também a leitura do corpo da resposta", async () => {
+  let viuAbort = false;
+  const fetcher: typeof fetch = async (_input, init = {}) =>
+    new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          init.signal?.addEventListener("abort", () => {
+            viuAbort = true;
+            controller.error(new DOMException("aborted", "AbortError"));
+          }, { once: true });
+        },
+      }),
+      { status: 200 },
+    );
+  try {
+    await chamarGeminiTexto("pedido", "chave-falsa-de-teste", fetcher, 5);
+    throw new Error("timeout no body deveria falhar");
+  } catch (error) {
+    assert(
+      error instanceof GeminiError,
+      "timeout do body deve ser GeminiError",
+    );
+    assertIgual(error.categoria, "retryable", "timeout do body retryable");
+    assert(viuAbort, "AbortController deve interromper leitura do body");
+  }
+});
+
+Deno.test("imagem ausente em resposta 200 vira erro sem expor o body", async () => {
+  const fetcher: typeof fetch = async () =>
+    Response.json({ output_text: "texto privado do provedor" });
+  try {
+    await chamarGeminiImagem(
+      "prompt",
+      "1:1",
+      "chave-falsa-de-teste",
+      fetcher,
+      1000,
+    );
+    throw new Error("resposta sem imagem deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assertIgual(error.categoria, "invalid", "categoria sem imagem");
+    assert(
+      !error.message.includes("texto privado do provedor"),
+      "body não deve vazar",
+    );
+  }
+});
+
+Deno.test("resposta com imagem inválida sinaliza que a API retornou imagem", async () => {
+  const fetcher: typeof fetch = async () =>
+    Response.json({
+      output_image: { data: "não-base64", mime_type: "image/png" },
+    });
+  try {
+    await chamarGeminiImagem(
+      "prompt",
+      "1:1",
+      "chave-falsa-de-teste",
+      fetcher,
+      1000,
+    );
+    throw new Error("base64 inválido deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assert(
+      error.imageReturned,
+      "a resposta indica que a API devolveu payload de imagem",
+    );
+  }
+});
+
+Deno.test("IDs de modelo usados são os IDs exatos da documentação oficial", () => {
+  assertIgual(MODELOS_GEMINI.texto, "gemini-3.5-flash-lite", "ID texto");
+  assertIgual(MODELOS_GEMINI.imagem, "gemini-nano-banana-2.1", "ID imagem");
+});
