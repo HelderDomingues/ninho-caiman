@@ -5,6 +5,8 @@ import { supabase } from './supabase';
 import { carregarContas } from './contas';
 import type { Conta } from './contas';
 import { Configuracoes } from './configuracoes';
+import { NovoTema } from './novotema';
+import { PecasBanco } from './pecasBanco';
 import { CopyButton } from './ui';
 import { Callout, Caption, ChoiceRow, Closing, Facts, FileButton, Group, TextField } from './ui';
 import logoBranco from './img/logo-branco.png';
@@ -920,8 +922,8 @@ export function App({ session }: { session: Session }) {
                         <Route path="/" element={<Hoje st={st} />} />
                         <Route path="/pautas" element={<PautasPage st={st} />} />
                         <Route path="/calendario" element={<CalendarioPage st={st} />} />
-                        <Route path="/pecas" element={<Pecas st={st} />} />
-                        <Route path="/nova" element={<NovaPeca st={st} />} />
+                        <Route path="/pecas" element={<PecasBanco key={conta.id} conta={conta} />} />
+                        <Route path="/nova" element={<NovoTema key={conta.id} conta={conta} />} />
                         <Route path="/config" element={<Configuracoes key={conta.id} conta={conta} onContaAtualizada={(patch) => setContas(cs => cs.map(c => c.id === conta.id ? { ...c, ...patch } : c))} />} />
                     </Routes>
                     <Closing>Protótipo: nada foi gerado, enviado ou publicado. Mudanças ficam só nesta página aberta.</Closing>

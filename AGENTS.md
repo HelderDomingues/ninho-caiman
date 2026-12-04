@@ -6,14 +6,15 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 ## Estado atual
 - Passo 1 feito (03/12/2026): `03-migracao-inicial.sql` aplicada no Supabase de teste, sem erro. 22 tabelas, a view `v_galeria_pecas` (23 objetos no painel) e 7 formatos. Não rode a migração de novo nesse banco.
 - Passo 2 feito (03/12/2026): login por e-mail e senha com Supabase Auth e `0002_auth_rls.sql` aplicada. O teste com dois usuários passou.
-- Passo 3 entregue (03/12/2026): `0003_configuracoes.sql` criada e testada em Postgres local. A tela Configurações lê e salva Marca, formatos, fontes, personas, limites e rotina. Aplicar a 0003 no Supabase de teste e rodar `0003_configuracoes_test.sql`.
-- Mudanças no banco entram como novas migrações (`0004_...`), nunca editando as anteriores.
+- Passo 3 feito (03/12/2026): `0003_configuracoes.sql` aplicada no Supabase de teste e teste 34 de 34 ok. Configurações lê e salva Marca, formatos, fontes, personas, limites e rotina.
+- Passo 4 entregue (03/12/2026): `0004_novo_tema.sql` criada e testada em Postgres local. Novo tema chama a RPC criar_tema, cria lote, peças e jobs simulados, e a lista de Peças mostra o que veio do banco. Aplicar a 0004 no Supabase e rodar `0004_novo_tema_test.sql`.
+- Mudanças no banco entram como novas migrações (`0005_...`), nunca editando as anteriores.
 
 ## Próximo passo
 1. A pasta `ninho-caiman` já tem estes 5 arquivos e a subpasta `web/` com o protótipo navegável (React + Vite + TypeScript), pronto para rodar com `npm install` e `npm run dev`. Use o `web/` como referência visual e ponto de partida do front do produto.
-2. Passos 2 e 3 entregues. O próximo é o passo 4, quando o Helder pedir.
+2. Passos 2, 3 e 4 entregues. O próximo é o passo 5, quando o Helder pedir.
 3. Chaves: a URL do projeto e a chave publishable ficam em `web/.env.local`, nas variáveis `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY`, fora do Git (confira o `.gitignore`). Nunca use nem grave a `service_role` ou a secret key no front, no repositório ou em prompts.
-4. Só avance para o passo 4 depois que o passo 3 passar no teste no Supabase.
+4. Só avance para o passo 5 depois que o passo 4 passar no teste no Supabase.
 
 ## Stack (recomendação, confirme com o Helder)
 - Front: React + Vite + TypeScript, como no protótipo.
@@ -32,8 +33,8 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 1. FEITO (03/12/2026): migração inicial aplicada no Supabase de teste.
 2. FEITO (03/12/2026): auth, contas e RLS, com teste de dois usuários.
 3. FEITO (03/12/2026): configurações (Marca, formatos, fontes, personas, limites e rotina).
-4. Novo tema > lote > peças (com geração simulada primeiro, sem custo). PRÓXIMO.
-5. Peças: lista agrupada, detalhe, versões, aprovação, publicação manual.
+4. FEITO (03/12/2026): novo tema > lote > peças, com geração simulada e sem custo.
+5. Peças: lista agrupada, detalhe, versões, aprovação, publicação manual. PRÓXIMO.
 6. Galeria.
 7. Pautas, matriz, calendário.
 8. Geração real de texto, depois arte, com `uso_eventos` por passo.
