@@ -8,7 +8,7 @@ export type Formato = { id: string; canal: string; formato: string; tipo: string
 export async function carregarPecas(accountId: string) {
   if (!supabase) throw new Error('Supabase não configurado.');
   const [lotes, formatos] = await Promise.all([
-    supabase.from('lotes').select('id,tema,criado_em,pecas(id,account_id,lote_id,formato_id,estado,criada_em,data_publicacao,hora_publicacao,peca_versoes(id,n,status,autor,chamada,legenda,texto_alternativo,slides,asset_paths,motivo_ajuste,criada_em))')
+    supabase.from('lotes').select('id,tema,criado_em,pecas!lote_id(id,account_id,lote_id,formato_id,estado,criada_em,data_publicacao,hora_publicacao,peca_versoes(id,n,status,autor,chamada,legenda,texto_alternativo,slides,asset_paths,motivo_ajuste,criada_em))')
       .eq('account_id', accountId).order('criado_em', { ascending: false }),
     supabase.from('formatos').select('id,canal,formato,tipo,proporcao'),
   ]);

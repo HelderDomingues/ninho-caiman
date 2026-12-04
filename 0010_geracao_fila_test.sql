@@ -568,6 +568,32 @@ insert into _r values
     (select etapa = 'erro' from v_lote_progresso where lote_id = (select lote1 from _c)));
 
 reset role;
+with fks as (
+  select c.conname, c.conrelid, c.confrelid, c.conkey, a.attname
+  from pg_constraint c
+  join pg_attribute a on a.attrelid = c.conrelid and a.attnum = c.conkey[1]
+  where c.contype = 'f'
+    and (
+      (c.conrelid = 'public.pecas'::regclass and c.confrelid = 'public.lotes'::regclass)
+      or (c.conrelid = 'public.lotes'::regclass and c.confrelid = 'public.pecas'::regclass)
+    )
+)
+insert into _r
+select 46, 'duas FKs entre lotes e pecas são as esperadas',
+  '2: pecas.lote_id -> lotes; lotes.peca_ancora_id -> pecas',
+  coalesce(count(*)::text || ': ' || string_agg(
+    format('%s.%s -> %s (%s)', conrelid::regclass, attname, confrelid::regclass, conname),
+    '; ' order by conrelid::regclass::text, attname
+  ), count(*)::text || ': nenhuma'),
+  count(*) = 2
+    and count(*) filter (where conrelid = 'public.pecas'::regclass
+      and confrelid = 'public.lotes'::regclass and attname = 'lote_id'
+      and array_length(conkey, 1) = 1) = 1
+    and count(*) filter (where conrelid = 'public.lotes'::regclass
+      and confrelid = 'public.pecas'::regclass and attname = 'peca_ancora_id'
+      and array_length(conkey, 1) = 1) = 1
+from fks;
+
 select teste, esperado, obtido, case when ok then 'ok' else 'falhou' end as resultado
 from _r order by ordem;
 
