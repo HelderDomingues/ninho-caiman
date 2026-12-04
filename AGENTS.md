@@ -10,13 +10,14 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 - Passo 4 feito (03/12/2026): `0004_novo_tema.sql` aplicada no Supabase, teste 16 de 16 ok. Novo tema cria lote, peças e jobs simulados.
 - Passo 5 entregue (03/12/2026): `0005_peca_detalhe.sql` aplicada no Supabase de teste e testada em Postgres local. Detalhe, versões, aprovação, recusa e publicação manual. Hoje, Pautas e Calendário leem o banco. O teste da 0006 cobre as RPCs no Supabase.
 - Passo 5.1 entregue (03/12/2026): `0006_endurecimento.sql` criada e testada em Postgres local e no Supabase de teste, 34 de 34 ok. Fecha EXECUTE de public e anon nas 11 funções, remove escrita direta nas tabelas de peças e jobs, troca policies FOR ALL por inserir, editar e apagar, e cria os 30 índices de chave estrangeira. O `0005_peca_detalhe_test.sql` e o `0004_novo_tema_test.sql` continuam passando depois dela.
-- Mudanças no banco entram como novas migrações (`0007_...`), nunca editando as anteriores.
+- Passo 6 entregue (03/12/2026): `0007_galeria.sql` cria o bucket privado `pecas` e a policy de leitura (`pecas_ler`, só `select` para `authenticated`, validando o primeiro segmento do caminho). Teste `0007_galeria_test.sql` com 16 checagens, 16 de 16 ok em Postgres local (PGlite), junto com 0004 (16), 0005 (21) e 0006 (34). Ainda precisa ser rodada no SQL Editor do Supabase de teste. Nenhuma função nova; nada foi gravado em `uso_eventos`.
+- Mudanças no banco entram como novas migrações (`0008_...`), nunca editando as anteriores.
 
 ## Próximo passo
 1. A pasta `ninho-caiman` já tem estes 5 arquivos e a subpasta `web/` com o protótipo navegável (React + Vite + TypeScript), pronto para rodar com `npm install` e `npm run dev`. Use o `web/` como referência visual e ponto de partida do front do produto.
-2. Passos 1 a 5.1 entregues. O próximo é o passo 6, quando o Helder pedir.
+2. Passos 1 a 6 entregues. O passo 6 (Galeria) está no front e no banco; falta só rodar `0007_galeria.sql` e `0007_galeria_test.sql` no SQL Editor do Supabase de teste. O passo 7 (Pautas, matriz, calendário) só começa quando o Helder pedir.
 3. Chaves: a URL do projeto e a chave publishable ficam em `web/.env.local`, nas variáveis `VITE_SUPABASE_URL` e `VITE_SUPABASE_PUBLISHABLE_KEY`, fora do Git (confira o `.gitignore`). Nunca use nem grave a `service_role` ou a secret key no front, no repositório ou em prompts.
-4. O teste da 0006 passou no Supabase em 03/12/2026. O passo 6 (Galeria) só começa quando o Helder pedir.
+4. O teste da 0006 passou no Supabase em 03/12/2026. O teste da 0007 passou em Postgres local (PGlite) em 03/12/2026; no Supabase ele roda quando o Helder aplicar a migração.
 
 ## Stack (recomendação, confirme com o Helder)
 - Front: React + Vite + TypeScript, como no protótipo.
@@ -39,8 +40,8 @@ Produto: Ninho Caiman, plataforma de marketing do Helder Domingues. Um tema vira
 3. FEITO (03/12/2026): configurações (Marca, formatos, fontes, personas, limites e rotina).
 4. FEITO (03/12/2026): novo tema > lote > peças, com geração simulada e sem custo.
 5. FEITO (03/12/2026): peças, detalhe, versões, aprovação e publicação manual. Hoje, Pautas e Calendário no banco.
-6. Galeria. PRÓXIMO.
-7. Pautas, matriz, calendário.
+6. FEITO (03/12/2026): Galeria. Alternador Lista | Galeria, resumo por estado, grade de cards e detalhe com "Voltar à galeria". Banco: bucket privado `pecas` e leitura por conta em `0007_galeria.sql` (teste 16 de 16 em Postgres local; falta rodar no Supabase).
+7. Pautas, matriz, calendário. PRÓXIMO.
 8. Geração real de texto, depois arte, com `uso_eventos` por passo.
 
 ## Método

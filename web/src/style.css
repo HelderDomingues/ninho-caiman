@@ -445,6 +445,12 @@ body { background: var(--bg); color: var(--ink); font-family: var(--f); font-siz
 .hx-gthumb { display: block; pointer-events: none; max-height: 220px; overflow: hidden; }
 .hx-gthumb .hx-art-text { font-size: clamp(11px, 2.4vw, 16px); }
 .hx-gthumb .hx-art-sub { display: none; }
+/* Card da galeria real: a moldura define a proporção do formato e a arte preenche por dentro. */
+.hx-gbox { position: relative; display: block; width: 100%; overflow: hidden; border-radius: 4px; pointer-events: none; }
+.hx-gbox > .hx-art, .hx-gbox > img { position: absolute; inset: 0; width: 100%; height: 100%; }
+.hx-gbox > img { display: block; object-fit: cover; }
+.hx-gbox .hx-art-text { font-size: clamp(11px, 2.4vw, 16px); }
+.hx-gbox .hx-art-sub { display: none; }
 .hx-gmeta { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; }
 .hx-gmeta strong { font-size: 13px; line-height: 1.2; }
 .hx-gmeta small { font-size: 11px; color: var(--ink2); }

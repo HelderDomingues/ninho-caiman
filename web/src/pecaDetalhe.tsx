@@ -12,8 +12,8 @@ function erroPt(msg: string) {
   return msg || 'Não foi possível concluir a ação.';
 }
 
-export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange }: {
-  pecaId: string; formatos: Record<string, Formato>; onVoltar: () => void; onChange: () => void;
+export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar }: {
+  pecaId: string; formatos: Record<string, Formato>; onVoltar: () => void; onChange: () => void; textoVoltar?: string;
 }) {
   const [d, setD] = useState<any>(null);
   const [carregando, setCarregando] = useState(true);
@@ -58,7 +58,7 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange }: {
   };
 
   return <div className="hx-page hx-detail">
-    <FileButton variant="ghost" compact onClick={onVoltar}>← Voltar ao lote</FileButton>
+    <FileButton variant="ghost" compact onClick={onVoltar}>{textoVoltar || '← Voltar ao lote'}</FileButton>
     <header className="hx-detail-h">
       <h3>{f.canal}, {f.formato}</h3>
       <span className={'hx-badge s-' + (p.estado === 'publicada' ? 'entregue' : p.estado === 'aprovada' ? 'aprovada' : p.estado === 'recusada' ? 'substituida' : 'aguardando')}>{ROT[p.estado] || p.estado}</span>

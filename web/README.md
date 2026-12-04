@@ -15,8 +15,9 @@ O login e o cadastro usam o Supabase Auth. Crie `web/.env.local` a partir de `we
 
 ## Notas
 
-- Real no banco: login, Configurações, Novo tema, lista e detalhe de Peças, versões, aprovação, recusa, publicação manual, Hoje, Pautas e Calendário.
-- Ainda simulado: galeria, edição da matriz, personas dentro da matriz, avisos e geração real. Os dados de exemplo ficam em `src/data.ts`.
+- Real no banco: login, Configurações, Novo tema, lista, galeria e detalhe de Peças, versões, aprovação, recusa, publicação manual, Hoje, Pautas e Calendário.
+- Galeria: arte por URL assinada do bucket privado `pecas` quando a versão tem `asset_paths`; sem arquivo, placeholder na proporção do formato. O bucket e a policy de leitura entram com `0007_galeria.sql` (rode no SQL Editor antes de usar a arte real).
+- Ainda simulado: arte e legenda geradas por IA, edição da matriz, personas dentro da matriz, avisos e geração real. Os dados de exemplo ficam em `src/data.ts`.
 - O protótipo original rodava numa plataforma interna. Nesta versão o roteamento usa `react-router-dom` (HashRouter) e o botão de copiar legenda é um componente local em `src/ui.tsx`. Layout, textos e fluxo são os mesmos do original publicado.
 - Versão online (somente leitura): https://files.instinct.com/vezq54qgrcqk-prototipo-do-harness-com-o-fluxo
 - Testado em 03/12/2026: `npm install`, `npm run build` e montagem das telas principais sem erro.
