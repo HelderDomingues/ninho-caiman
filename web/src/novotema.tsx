@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from './supabase';
 import type { Conta } from './contas';
 import { Callout, Caption, ChoiceRow, FileButton, TextField } from './ui';
@@ -9,6 +9,8 @@ type Pauta = { id: string; titulo: string };
 
 export function NovoTema({ conta }: { conta: Conta }) {
   const navigate = useNavigate();
+  const loc = useLocation();
+  const pre = (loc.state as any)?.pautaId as string | undefined;
   const [formatos, setFormatos] = useState<Formato[]>([]);
   const [pautas, setPautas] = useState<Pauta[]>([]);
   const [sel, setSel] = useState<string[]>([]);
@@ -46,7 +48,9 @@ export function NovoTema({ conta }: { conta: Conta }) {
       const lista = (r2.data || []).filter((f: Formato) => ativos.has(f.id));
       setFormatos(lista);
       setSel(lista.filter(f => f.tipo !== 'video').map(f => f.id));
-      setPautas((r3.data || []) as Pauta[]);
+      const ps = (r3.data || []) as Pauta[];
+      setPautas(ps);
+      if (pre && ps.some(p => p.id === pre)) { setModo('pauta'); setPautaId(pre); }
       setCarregando(false);
     };
     carregar();

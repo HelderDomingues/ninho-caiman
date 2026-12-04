@@ -7,6 +7,9 @@ import type { Conta } from './contas';
 import { Configuracoes } from './configuracoes';
 import { NovoTema } from './novotema';
 import { PecasBanco } from './pecasBanco';
+import { HojeBanco } from './hojeBanco';
+import { PautasBanco } from './pautasBanco';
+import { CalendarioBanco } from './calendarioBanco';
 import { CopyButton } from './ui';
 import { Callout, Caption, ChoiceRow, Closing, Facts, FileButton, Group, TextField } from './ui';
 import logoBranco from './img/logo-branco.png';
@@ -919,9 +922,9 @@ export function App({ session }: { session: Session }) {
                 <main className="hx-content" data-r={loc.pathname}>
                     <div className="hx-pagehead"><h1>{tit}</h1><p>{sub}</p></div>
                     <Routes>
-                        <Route path="/" element={<Hoje st={st} />} />
-                        <Route path="/pautas" element={<PautasPage st={st} />} />
-                        <Route path="/calendario" element={<CalendarioPage st={st} />} />
+                        <Route path="/" element={<HojeBanco key={conta.id} conta={conta} />} />
+                        <Route path="/pautas" element={<PautasBanco key={conta.id} conta={conta} />} />
+                        <Route path="/calendario" element={<CalendarioBanco key={conta.id} conta={conta} />} />
                         <Route path="/pecas" element={<PecasBanco key={conta.id} conta={conta} />} />
                         <Route path="/nova" element={<NovoTema key={conta.id} conta={conta} />} />
                         <Route path="/config" element={<Configuracoes key={conta.id} conta={conta} onContaAtualizada={(patch) => setContas(cs => cs.map(c => c.id === conta.id ? { ...c, ...patch } : c))} />} />

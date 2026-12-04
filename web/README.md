@@ -15,8 +15,8 @@ O login e o cadastro usam o Supabase Auth. Crie `web/.env.local` a partir de `we
 
 ## Notas
 
-- Real no banco: login, Configurações, Novo tema e a lista de Peças criadas. A RPC `criar_tema` grava lote, peças, primeira versão simulada e jobs pendentes, sem custo.
-- Ainda simulado: Pautas, matriz, calendário, detalhe de peça, versões, aprovação, publicação e galeria. Os dados de exemplo ficam em `src/data.ts`.
+- Real no banco: login, Configurações, Novo tema, lista e detalhe de Peças, versões, aprovação, recusa, publicação manual, Hoje, Pautas e Calendário.
+- Ainda simulado: galeria, edição da matriz, personas dentro da matriz, avisos e geração real. Os dados de exemplo ficam em `src/data.ts`.
 - O protótipo original rodava numa plataforma interna. Nesta versão o roteamento usa `react-router-dom` (HashRouter) e o botão de copiar legenda é um componente local em `src/ui.tsx`. Layout, textos e fluxo são os mesmos do original publicado.
 - Versão online (somente leitura): https://files.instinct.com/vezq54qgrcqk-prototipo-do-harness-com-o-fluxo
 - Testado em 03/12/2026: `npm install`, `npm run build` e montagem das telas principais sem erro.
