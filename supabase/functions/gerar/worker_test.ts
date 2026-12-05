@@ -1,6 +1,7 @@
 import { ConfiguracaoError, geminiTimeoutMs, processarFila } from "./worker.ts";
 import type {
   ConceitoDaFonte,
+  ConceitoLido,
   ConfiguracaoGeracao,
   IdentidadeGeracao,
   WorkerJob,
@@ -86,7 +87,7 @@ function fakePort(options: {
   podeGastar?: boolean;
   version?: { n: number; asset_paths: string[] };
   anchor?: { peca_id: string; versao_id: string } | null;
-  visualConcept?: ConceitoDaFonte | null;
+  visualConcept?: ConceitoLido | ConceitoDaFonte | null;
   ref?: { bytes: Uint8Array; mimeType: string } | null;
   config?: ConfiguracaoGeracao;
   identity?: IdentidadeGeracao | null;
@@ -1006,6 +1007,28 @@ Deno.test("família envia arte aprovada primeiro e apoio depois", async () => {
   const segunda = atob(input[2].data as string);
   assertIgual(primeira.charCodeAt(8), 1, "arte aprovada primeiro");
   assertIgual(segunda.charCodeAt(8), 2, "apoio depois");
+});
+
+Deno.test("imagem sem conceito grava motivo curto e falha terminal", async () => {
+  const { port, calls } = fakePort({
+    jobs: [job("gerar_imagem")],
+    visualConcept: { conceito: null, motivo: "erro_consulta:42501" },
+  });
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: () => Promise.resolve(Response.json({})),
+    now: () => 0,
+  });
+  const falha = calls.find((call) => call.name === "falhar_job_final")?.args;
+  assertIgual(
+    falha?.p_erro,
+    "Conceito visual não disponível (erro_consulta:42501).",
+    "motivo curto no erro",
+  );
+  assert(
+    !calls.some((call) => call.name === "concluir_job"),
+    "não conclui sem conceito",
+  );
 });
 
 Deno.test("imagem mescla config_usada do texto com os campos da imagem", async () => {

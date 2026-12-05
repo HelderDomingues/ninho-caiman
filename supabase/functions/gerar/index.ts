@@ -4,6 +4,7 @@ import { corsHeaders as supabaseCorsHeaders } from "npm:@supabase/supabase-js@2.
 import { ConfiguracaoError, processarFila } from "./worker.ts";
 import type {
   ConceitoDaFonte,
+  ConceitoLido,
   ConfiguracaoGeracao,
   ConfigUsada,
   IdentidadeGeracao,
@@ -148,11 +149,69 @@ function identidadeDaLinha(data: Record<string, unknown>): IdentidadeGeracao {
   };
 }
 
+function codigoDeErro(error: unknown): string {
+  if (object(error) && typeof error.code === "string" && error.code.length > 0) {
+    return error.code.slice(0, 40);
+  }
+  return "desconhecido";
+}
+
+function conceitoDaLinha(linha: Record<string, unknown>): ConceitoLido {
+  let saida: unknown = linha.saida;
+  if (typeof saida === "string") {
+    try {
+      saida = JSON.parse(saida);
+    } catch {
+      return { conceito: null, motivo: "saida_invalida" };
+    }
+  }
+  if (!object(saida)) return { conceito: null, motivo: "saida_invalida" };
+  const visual = saida.visual_conceito;
+  if (!object(visual)) return { conceito: null, motivo: "saida_invalida" };
+  for (const campo of ["cena", "clima", "cores_da_marca"]) {
+    if (typeof visual[campo] !== "string") {
+      return { conceito: null, motivo: `campo_faltando:${campo}` };
+    }
+  }
+  const conceito: ConceitoDaFonte = {
+    cena: visual.cena as string,
+    clima: visual.clima as string,
+    cores_da_marca: visual.cores_da_marca as string,
+  };
+  if (object(saida.config_usada)) {
+    const usada = saida.config_usada;
+    const configUsada: ConfigUsada = {
+      campos: strings(usada.campos),
+      identidade_visual_atualizado_em:
+        typeof usada.identidade_visual_atualizado_em === "string"
+          ? usada.identidade_visual_atualizado_em
+          : null,
+      persona: typeof usada.persona === "string"
+        ? usada.persona
+        : typeof saida.persona === "string"
+        ? saida.persona
+        : null,
+      avisos: strings(usada.avisos),
+    };
+    conceito.config_usada = configUsada;
+  } else if (typeof saida.persona === "string") {
+    conceito.config_usada = {
+      campos: [],
+      identidade_visual_atualizado_em: null,
+      persona: saida.persona,
+      avisos: [],
+    };
+  }
+  return { conceito };
+}
+
 export function criarWorkerPort(
   url: string,
   secretKey: string,
   fetcher: typeof fetch,
-): WorkerPort {
+): Omit<WorkerPort, "lerConceito"> & {
+  lerConceito(pecaId: string, versaoId: string): Promise<ConceitoLido>;
+} {
   const client = createClient(url, secretKey, {
     auth: {
       autoRefreshToken: false,
@@ -276,49 +335,20 @@ export function criarWorkerPort(
       if (error || !data) return null;
       return { n: data.n, asset_paths: data.asset_paths ?? [] };
     },
-    async lerConceito(pecaId, versaoId): Promise<ConceitoDaFonte | null> {
+    async lerConceito(pecaId, versaoId): Promise<ConceitoLido> {
       const { data, error } = await client.from("jobs").select("saida")
         .eq("peca_id", pecaId).eq("versao_id", versaoId)
         .eq("tipo", "gerar_texto").eq("status", "ok")
-        .order("criado_em", { ascending: false }).limit(1).maybeSingle();
-      if (
-        error || !object(data?.saida) || !object(data.saida.visual_conceito)
-      ) return null;
-      const value = data.saida.visual_conceito;
-      if (
-        typeof value.cena !== "string" || typeof value.clima !== "string" ||
-        typeof value.cores_da_marca !== "string"
-      ) return null;
-      const conceito: ConceitoDaFonte = {
-        cena: value.cena,
-        clima: value.clima,
-        cores_da_marca: value.cores_da_marca,
-      };
-      if (object(data.saida.config_usada)) {
-        const usada = data.saida.config_usada;
-        const configUsada: ConfigUsada = {
-          campos: strings(usada.campos),
-          identidade_visual_atualizado_em:
-            typeof usada.identidade_visual_atualizado_em === "string"
-              ? usada.identidade_visual_atualizado_em
-              : null,
-          persona: typeof usada.persona === "string"
-            ? usada.persona
-            : typeof data.saida.persona === "string"
-            ? data.saida.persona
-            : null,
-          avisos: strings(usada.avisos),
-        };
-        conceito.config_usada = configUsada;
-      } else if (typeof data.saida.persona === "string") {
-        conceito.config_usada = {
-          campos: [],
-          identidade_visual_atualizado_em: null,
-          persona: data.saida.persona,
-          avisos: [],
+        .order("criado_em", { ascending: false }).limit(1);
+      if (error) {
+        return {
+          conceito: null,
+          motivo: `erro_consulta:${codigoDeErro(error)}`,
         };
       }
-      return conceito;
+      const linha = Array.isArray(data) ? data[0] : data;
+      if (!object(linha)) return { conceito: null, motivo: "sem_job_texto_ok" };
+      return conceitoDaLinha(linha);
     },
     lerConfiguracao,
     lerIdentidadeVisual,

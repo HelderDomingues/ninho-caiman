@@ -1,4 +1,4 @@
-import { createGenerateHandler } from "./index.ts";
+import { createGenerateHandler, criarWorkerPort } from "./index.ts";
 import type { WorkerPort } from "./worker.ts";
 
 function assert(condicao: unknown, nome: string): asserts condicao {
@@ -298,6 +298,114 @@ Deno.test("persona de outra conta falha terminal sem fallback de rede", async ()
     !personaUrl.searchParams.has("redes"),
     "não tenta fallback de persona da rede",
   );
+});
+
+const conceitoCompleto = {
+  cena: "Pessoa revisa uma pauta",
+  clima: "consultivo",
+  cores_da_marca: "azul e branco",
+};
+
+function portComJobs(
+  responder: (url: URL) => Response | Promise<Response>,
+) {
+  const urls: URL[] = [];
+  const fetcher: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    urls.push(url);
+    return await responder(url);
+  };
+  return {
+    port: criarWorkerPort(
+      "https://supabase.test.invalid",
+      "service-key-test",
+      fetcher,
+    ),
+    urls,
+  };
+}
+
+Deno.test("lerConceito aceita a linha devolvida como objeto unico", async () => {
+  const { port } = portComJobs(() =>
+    Response.json({ saida: { visual_conceito: conceitoCompleto } })
+  );
+  const lido = await port.lerConceito("peca-1", "versao-1");
+  assert(lido.conceito?.cena === conceitoCompleto.cena, "cena lida");
+  assert(lido.conceito?.clima === conceitoCompleto.clima, "clima lido");
+  assert(
+    lido.conceito?.cores_da_marca === conceitoCompleto.cores_da_marca,
+    "cores lidas",
+  );
+});
+
+Deno.test("lerConceito aceita a linha devolvida como array", async () => {
+  const { port } = portComJobs(() =>
+    Response.json([{ saida: { visual_conceito: conceitoCompleto } }])
+  );
+  const lido = await port.lerConceito("peca-1", "versao-1");
+  assert(lido.conceito?.cena === conceitoCompleto.cena, "cena do array");
+});
+
+Deno.test("lerConceito aceita saida gravada como string JSON", async () => {
+  const { port } = portComJobs(() =>
+    Response.json([{
+      saida: JSON.stringify({ visual_conceito: conceitoCompleto }),
+    }])
+  );
+  const lido = await port.lerConceito("peca-1", "versao-1");
+  assert(lido.conceito?.cena === conceitoCompleto.cena, "parse tolerante");
+});
+
+Deno.test("lerConceito registra o codigo do erro da consulta", async () => {
+  const { port } = portComJobs(() =>
+    Response.json(
+      { code: "42501", message: "permission denied for table jobs" },
+      { status: 403 },
+    )
+  );
+  const lido = await port.lerConceito("peca-1", "versao-1");
+  assert(lido.conceito === null, "sem conceito no erro");
+  assertIgual(lido.motivo, "erro_consulta:42501", "motivo do erro");
+  assert(!JSON.stringify(lido).includes("permission"), "sem texto cru do banco");
+});
+
+Deno.test("lerConceito distingue ausencia de job de texto ok", async () => {
+  const { port } = portComJobs(() => Response.json(null));
+  const lido = await port.lerConceito("peca-1", "versao-1");
+  assert(lido.conceito === null, "sem conceito");
+  assertIgual(lido.motivo, "sem_job_texto_ok", "motivo de ausencia");
+});
+
+Deno.test("lerConceito aponta o campo faltando no conceito", async () => {
+  const { port } = portComJobs(() =>
+    Response.json([{
+      saida: { visual_conceito: { cena: "cena", clima: "clima" } },
+    }])
+  );
+  const lido = await port.lerConceito("peca-1", "versao-1");
+  assert(lido.conceito === null, "conceito incompleto");
+  assertIgual(
+    lido.motivo,
+    "campo_faltando:cores_da_marca",
+    "campo faltando",
+  );
+});
+
+Deno.test("lerConceito filtra peca, versao, tipo, status e limita a 1", async () => {
+  const { port, urls } = portComJobs(() => Response.json([]));
+  await port.lerConceito("peca-1", "versao-1");
+  const url = urls[0];
+  assert(url instanceof URL, "uma consulta a jobs");
+  assertIgual(url.searchParams.get("peca_id"), "eq.peca-1", "filtro peca");
+  assertIgual(
+    url.searchParams.get("versao_id"),
+    "eq.versao-1",
+    "filtro versao",
+  );
+  assertIgual(url.searchParams.get("tipo"), "eq.gerar_texto", "filtro tipo");
+  assertIgual(url.searchParams.get("status"), "eq.ok", "filtro status");
+  assertIgual(url.searchParams.get("order"), "criado_em.desc", "ordem");
+  assertIgual(url.searchParams.get("limit"), "1", "limite");
 });
 
 function assertIgual<T>(obtido: T, esperado: T, nome: string) {

@@ -67,6 +67,11 @@ export type ConceitoDaFonte = ConceitoVisual & {
   config_usada?: ConfigUsada;
 };
 
+export type ConceitoLido = {
+  conceito: ConceitoDaFonte | null;
+  motivo?: string;
+};
+
 export class ConfiguracaoError extends Error {
   constructor(message: string, readonly final: boolean) {
     super(message);
@@ -80,7 +85,7 @@ export interface WorkerPort {
   lerConceito(
     pecaId: string,
     versaoId: string,
-  ): Promise<ConceitoDaFonte | null>;
+  ): Promise<ConceitoLido | ConceitoDaFonte | null>;
   lerAncora(
     loteId: string,
   ): Promise<{ peca_id: string; versao_id: string } | null>;
@@ -411,19 +416,35 @@ async function registrarUsoImagem(
   });
 }
 
+function lerConceitoLido(
+  valor: ConceitoLido | ConceitoDaFonte | null,
+): ConceitoLido {
+  if (!valor) return { conceito: null, motivo: "sem_job_texto_ok" };
+  if ("conceito" in valor) {
+    return valor.conceito
+      ? valor
+      : { conceito: null, motivo: valor.motivo ?? "saida_invalida" };
+  }
+  return { conceito: valor };
+}
+
 async function conceitoParaImagem(
   port: WorkerPort,
   job: WorkerJob,
   modo: "conceito" | "familia",
-): Promise<ConceitoDaFonte | null> {
+): Promise<ConceitoLido> {
   if (modo === "conceito") {
-    if (!job.peca_id || !job.versao_id) return null;
-    return await port.lerConceito(job.peca_id, job.versao_id);
+    if (!job.peca_id || !job.versao_id) {
+      return { conceito: null, motivo: "sem_job_texto_ok" };
+    }
+    return lerConceitoLido(await port.lerConceito(job.peca_id, job.versao_id));
   }
-  if (!job.lote_id) return null;
+  if (!job.lote_id) return { conceito: null, motivo: "sem_job_texto_ok" };
   const ancora = await port.lerAncora(job.lote_id);
-  if (!ancora) return null;
-  return await port.lerConceito(ancora.peca_id, ancora.versao_id);
+  if (!ancora) return { conceito: null, motivo: "sem_job_texto_ok" };
+  return lerConceitoLido(
+    await port.lerConceito(ancora.peca_id, ancora.versao_id),
+  );
 }
 
 async function etapaImagem(
@@ -493,11 +514,24 @@ async function etapaImagem(
   }
 
   const modo = contexto.job.entrada.modo === "familia" ? "familia" : "conceito";
-  const conceito = await conceitoParaImagem(port, job, modo);
-  if (!conceito) {
-    await falhar(port, job, "Conceito visual não disponível.", true);
+  const lido = await conceitoParaImagem(port, job, modo);
+  if (!lido.conceito) {
+    const motivo = lido.motivo ?? "saida_invalida";
+    console.error(JSON.stringify({
+      job_id: job.id,
+      peca_id: job.peca_id,
+      versao_id: job.versao_id,
+      motivo,
+    }));
+    await falhar(
+      port,
+      job,
+      `Conceito visual não disponível (${motivo}).`,
+      true,
+    );
     return "erro";
   }
+  const conceito = lido.conceito;
 
   const referencias: Array<{ bytes: Uint8Array; mimeType: string }> = [];
   if (modo === "familia") {
