@@ -261,6 +261,33 @@ async function registrarUsoTexto(
 
 type GeminiTextoUsage = Parameters<typeof calcularCustoTexto>[0];
 
+function logGeminiFalha(
+  job: WorkerJob,
+  etapa: "texto" | "imagem",
+  error: GeminiError,
+  extras: {
+    aspect_ratio: string | null;
+    image_size: string | null;
+    refs: number;
+    bytes_pedido: number | null;
+  },
+) {
+  console.error(JSON.stringify({
+    evento: "gemini_falha",
+    job_id: job.id,
+    etapa,
+    http: error.httpStatus,
+    gemini_status: error.geminiStatus,
+    categoria: error.categoria,
+    detalhe: error.detalhe,
+    modelo: etapa === "texto" ? MODELOS_GEMINI.texto : MODELOS_GEMINI.imagem,
+    aspect_ratio: extras.aspect_ratio,
+    image_size: extras.image_size,
+    refs: extras.refs,
+    bytes_pedido: extras.bytes_pedido,
+  }));
+}
+
 async function etapaTexto(
   port: WorkerPort,
   job: WorkerJob,
@@ -347,6 +374,14 @@ async function etapaTexto(
       regras_cadastradas: !!config.identidade?.regras.trim(),
     });
   } catch (error) {
+    if (error instanceof GeminiError) {
+      logGeminiFalha(job, "texto", error, {
+        aspect_ratio: null,
+        image_size: null,
+        refs: 0,
+        bytes_pedido: requestBytes,
+      });
+    }
     if (error instanceof GeminiError && error.usage) usage = error.usage;
     if (usage) await registrarUsoTexto(port, job, usage, true);
     const falha = costoError(error);
@@ -601,6 +636,14 @@ async function etapaImagem(
       referencias,
     );
   } catch (error) {
+    if (error instanceof GeminiError) {
+      logGeminiFalha(job, "imagem", error, {
+        aspect_ratio: aspectRatio,
+        image_size: "1K",
+        refs: referencias.length,
+        bytes_pedido: error.bytesPedido,
+      });
+    }
     if (
       error instanceof GeminiError &&
       (error.imageReturned || error.totalInputTokens !== null)

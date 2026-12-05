@@ -79,7 +79,7 @@ Deno.test("texto usa o endpoint documentado, JSON Schema e usageMetadata", async
   }, "usageMetadata");
 });
 
-Deno.test("erros 429, 402 e 400 viram categorias seguras sem corpo bruto", async () => {
+Deno.test("erros 429, 402, 401 e 403 viram categorias seguras sem corpo bruto", async () => {
   const fetchStatus = (status: number): typeof fetch => async () =>
     new Response(
       JSON.stringify({ error: { message: "conteúdo bruto confidencial" } }),
@@ -91,7 +91,8 @@ Deno.test("erros 429, 402 e 400 viram categorias seguras sem corpo bruto", async
       [429, "retryable"],
       [503, "retryable"],
       [402, "payment"],
-      [400, "blocked"],
+      [401, "auth"],
+      [403, "auth"],
     ] as const
   ) {
     try {
@@ -339,4 +340,290 @@ Deno.test("resposta com imagem inválida sinaliza que a API retornou imagem", as
 Deno.test("IDs de modelo usados são os IDs exatos da documentação oficial", () => {
   assertIgual(MODELOS_GEMINI.texto, "gemini-3.5-flash-lite", "ID texto");
   assertIgual(MODELOS_GEMINI.imagem, "gemini-nano-banana-2.1", "ID imagem");
+});
+
+Deno.test("HTTP 400 INVALID_ARGUMENT é requisição inválida, não bloqueio", async () => {
+  const fetcher: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      error: {
+        code: 400,
+        status: "INVALID_ARGUMENT",
+        message: "Request contains an invalid argument.",
+      },
+    }, { status: 400 }));
+  try {
+    await chamarGeminiImagem(
+      "prompt",
+      "3:4",
+      "chave-falsa-de-teste",
+      fetcher,
+      1000,
+    );
+    throw new Error("400 deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assertIgual(error.categoria, "invalid", "400 não é bloqueio");
+    assertIgual(error.httpStatus, 400, "http status");
+    assertIgual(error.geminiStatus, "INVALID_ARGUMENT", "gemini status");
+    assertIgual(
+      error.message,
+      "Solicitação recusada pelo Gemini (400 INVALID_ARGUMENT): Request contains an invalid argument.",
+      "mensagem final do job",
+    );
+  }
+});
+
+Deno.test("HTTP 400 FAILED_PRECONDITION mantém o status no texto", async () => {
+  const fetcher: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      error: {
+        code: 400,
+        status: "FAILED_PRECONDITION",
+        message: "Imagem de referência em formato não suportado.",
+      },
+    }, { status: 400 }));
+  try {
+    await chamarGeminiTexto(
+      "pedido",
+      "chave-falsa-de-teste",
+      fetcher,
+      1000,
+    );
+    throw new Error("400 deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assertIgual(error.categoria, "invalid", "categoria pré-condição");
+    assertIgual(error.httpStatus, 400, "http status");
+    assertIgual(
+      error.geminiStatus,
+      "FAILED_PRECONDITION",
+      "gemini status",
+    );
+    assert(
+      error.message.includes("400 FAILED_PRECONDITION"),
+      "status no texto do erro",
+    );
+  }
+});
+
+Deno.test("imagem lê o último bloco image do último step model_output", async () => {
+  let payload: Record<string, unknown> = {};
+  const fetcher: typeof fetch = (_input, init = {}) => {
+    payload = JSON.parse(String(init.body));
+    return Promise.resolve(Response.json({
+      usage: { total_input_tokens: 42 },
+      steps: [
+        {
+          type: "model_output",
+          content: [
+            { type: "text", text: "rascunho" },
+            { type: "image", data: btoa("primeira"), mime_type: "image/png" },
+          ],
+        },
+        {
+          type: "model_output",
+          content: [
+            { type: "image", data: btoa("segunda"), mime_type: "image/webp" },
+          ],
+        },
+      ],
+    }));
+  };
+  const resultado = await chamarGeminiImagem(
+    "prompt",
+    "1:1",
+    "chave-falsa-de-teste",
+    fetcher,
+    1000,
+  );
+  assertIgual(payload.model, "gemini-nano-banana-2.1", "modelo imagem");
+  assertIgual(
+    new TextDecoder().decode(resultado.bytes),
+    "segunda",
+    "último bloco image",
+  );
+  assertIgual(resultado.reportedMimeType, "image/webp", "mime do bloco");
+  assertIgual(resultado.totalInputTokens, 42, "tokens continuam lidos");
+});
+
+Deno.test("steps sem image ainda aceitam output_image legado", async () => {
+  const fetcher: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      steps: [{
+        type: "model_output",
+        content: [{ type: "text", text: "sem imagem" }],
+      }],
+      output_image: { data: btoa("legado"), mime_type: "image/png" },
+    }));
+  const resultado = await chamarGeminiImagem(
+    "prompt",
+    "1:1",
+    "chave-falsa-de-teste",
+    fetcher,
+    1000,
+  );
+  assertIgual(
+    new TextDecoder().decode(resultado.bytes),
+    "legado",
+    "fallback legado",
+  );
+});
+
+Deno.test("steps sem image e sem legado vira resposta inválida", async () => {
+  const fetcher: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      steps: [{
+        type: "model_output",
+        content: [{ type: "text", text: "texto privado" }],
+      }],
+    }));
+  try {
+    await chamarGeminiImagem(
+      "prompt",
+      "1:1",
+      "chave-falsa-de-teste",
+      fetcher,
+      1000,
+    );
+    throw new Error("resposta sem imagem deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assertIgual(error.categoria, "invalid", "categoria sem imagem");
+    assertIgual(
+      error.message,
+      "Resposta inválida do Gemini.",
+      "mensagem sem imagem",
+    );
+  }
+});
+
+Deno.test("bloqueio em HTTP 200 traz o motivo de segurança", async () => {
+  const casos: Array<{ corpo: Record<string, unknown>; motivo: string }> = [
+    {
+      corpo: { promptFeedback: { blockReason: "SAFETY" } },
+      motivo: "SAFETY",
+    },
+    {
+      corpo: { promptFeedback: { blockReason: "OTHER" } },
+      motivo: "OTHER",
+    },
+    {
+      corpo: { candidates: [{ finishReason: "IMAGE_SAFETY" }] },
+      motivo: "IMAGE_SAFETY",
+    },
+    {
+      corpo: {
+        steps: [{
+          type: "model_output",
+          content: [],
+          finish_reason: "PROHIBITED_CONTENT",
+        }],
+      },
+      motivo: "PROHIBITED_CONTENT",
+    },
+    {
+      corpo: {
+        steps: [{ type: "model_output", content: [], status: "BLOCKED" }],
+      },
+      motivo: "BLOCKED",
+    },
+  ];
+  for (const caso of casos) {
+    const fetcher: typeof fetch = () =>
+      Promise.resolve(Response.json(caso.corpo));
+    try {
+      await chamarGeminiImagem(
+        "prompt",
+        "1:1",
+        "chave-falsa-de-teste",
+        fetcher,
+        1000,
+      );
+      throw new Error(`bloqueio ${caso.motivo} deveria falhar`);
+    } catch (error) {
+      assert(error instanceof GeminiError, "deve ser GeminiError");
+      assertIgual(error.categoria, "blocked", `categoria ${caso.motivo}`);
+      assertIgual(
+        error.message,
+        `Conteúdo bloqueado pelo Gemini (${caso.motivo}).`,
+        `mensagem ${caso.motivo}`,
+      );
+    }
+  }
+});
+
+Deno.test("detalhe do Gemini mascara chave, remove e-mail e corta em 160", async () => {
+  const chave = "AIzaSyFAKE1234567890abcdefghij";
+  const prompt = "prompt privado";
+  const detalhe = `${chave} fale com pessoa@example.com ${prompt} ${
+    "x".repeat(300)
+  }`;
+  const fetcher: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      error: {
+        code: 400,
+        status: "INVALID_ARGUMENT",
+        message: detalhe,
+      },
+    }, { status: 400 }));
+  try {
+    await chamarGeminiTexto(
+      prompt,
+      "chave-falsa-de-teste",
+      fetcher,
+      1000,
+    );
+    throw new Error("400 deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assert(error.detalhe !== null, "detalhe presente");
+    assert(error.detalhe.includes("[chave]"), "chave mascarada");
+    assert(
+      !error.detalhe.includes(chave),
+      "chave original não aparece",
+    );
+    assert(
+      !error.detalhe.includes("pessoa@example.com"),
+      "e-mail removido",
+    );
+    assert(!error.detalhe.includes(prompt), "prompt removido");
+    assert(
+      error.detalhe.length <= 160,
+      "detalhe limitado a 160 caracteres",
+    );
+    assert(
+      error.message.length <= 300,
+      "mensagem limitada a 300 caracteres",
+    );
+  }
+});
+
+Deno.test("detalhe de erro remove base64 enviado como imagem de referência", async () => {
+  const base64 = btoa("imagem privada");
+  const fetcher: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      error: {
+        code: 400,
+        status: "INVALID_ARGUMENT",
+        message: `imagem recusada: ${base64}`,
+      },
+    }, { status: 400 }));
+  try {
+    await chamarGeminiImagem(
+      "prompt",
+      "1:1",
+      "chave-falsa-de-teste",
+      fetcher,
+      1000,
+      [{
+        bytes: new TextEncoder().encode("imagem privada"),
+        mimeType: "image/png",
+      }],
+    );
+    throw new Error("400 deveria falhar");
+  } catch (error) {
+    assert(error instanceof GeminiError, "deve ser GeminiError");
+    assert(!error.message.includes(base64), "base64 não vai à mensagem do job");
+    assert(!error.detalhe?.includes(base64), "base64 não vai ao detalhe");
+  }
 });

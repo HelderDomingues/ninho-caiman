@@ -345,6 +345,63 @@ Deno.test("texto bloqueado em HTTP 200 vira falha terminal", async () => {
   );
 });
 
+Deno.test("HTTP 400 vira erro final e loga somente metadados sanitizados", async () => {
+  const { port, calls } = fakePort({ jobs: [job()] });
+  const erros: string[] = [];
+  const prompts: string[] = [];
+  const erroOriginal = console.error;
+  console.error = (...args: unknown[]) => {
+    erros.push(args.map(String).join(" "));
+  };
+  try {
+    await processarFila(port, {
+      apiKey: "chave-falsa-de-teste",
+      fetcher: (_input, init = {}) => {
+        const body = JSON.parse(String(init.body));
+        const prompt = body.contents[0].parts[0].text;
+        prompts.push(prompt);
+        return Promise.resolve(Response.json({
+          error: {
+            code: 400,
+            status: "INVALID_ARGUMENT",
+            message: `${prompt} AIzaSecret123 pessoa@example.com`,
+          },
+        }, { status: 400 }));
+      },
+      now: () => 0,
+    });
+  } finally {
+    console.error = erroOriginal;
+  }
+
+  const falha = calls.find((call) => call.name === "falhar_job_final")?.args;
+  assert(
+    String(falha?.p_erro).startsWith(
+      "Solicitação recusada pelo Gemini (400 INVALID_ARGUMENT):",
+    ),
+    "erro final preserva HTTP e status Gemini",
+  );
+  assert(
+    !JSON.stringify(calls).includes("AIzaSecret123") &&
+      !JSON.stringify(calls).includes("pessoa@example.com"),
+    "chave e e-mail não vão ao RPC",
+  );
+  assertIgual(erros.length, 1, "um log de falha Gemini");
+  const log = JSON.parse(erros[0]);
+  assertIgual(log.evento, "gemini_falha", "evento de log");
+  assertIgual(log.etapa, "texto", "etapa do log");
+  assertIgual(log.http, 400, "HTTP no log");
+  assertIgual(log.gemini_status, "INVALID_ARGUMENT", "status Gemini no log");
+  assertIgual(log.categoria, "invalid", "categoria no log");
+  assert(
+    !erros[0].includes("AIzaSecret123") &&
+      !erros[0].includes("pessoa@example.com") &&
+      !erros[0].includes("contents") &&
+      !erros[0].includes(prompts[0]),
+    "log não contém chave, e-mail ou corpo do pedido",
+  );
+});
+
 Deno.test("proporção ausente falha antes de Gemini", async () => {
   const ctx = {
     ...contexto,
