@@ -11,6 +11,7 @@ type LogoCampoProps = {
   label: string;
   path: string;
   accountId: string;
+  descricao?: string;
   logoClara?: boolean;
   disabled?: boolean;
   resetKey: number;
@@ -52,7 +53,7 @@ async function decodificarImagem(file: File) {
 }
 
 export function LogoCampo({
-  label, path, accountId, logoClara = false, disabled = false, resetKey,
+  label, path, accountId, descricao, logoClara = false, disabled = false, resetKey,
   onUpload, onPathChange, onScheduleDelete,
 }: LogoCampoProps) {
   const input = useRef<HTMLInputElement>(null);
@@ -184,7 +185,7 @@ export function LogoCampo({
         <FileButton variant="secondary" compact disabled={enviando} onClick={() => input.current?.click()}>
           {enviando ? 'Enviando...' : 'Escolher arquivo'}
         </FileButton>
-        <small className="hx-muted">{FORMATOS}</small>
+        <small className="hx-muted">{descricao ?? FORMATOS}</small>
     </>}
 
     {erro && <small className="hx-auth-erro" role="alert">{erro}</small>}

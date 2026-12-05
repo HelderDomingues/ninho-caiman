@@ -6,6 +6,7 @@ import { saida } from './saida';
 import { formatarReais, paraCentavos } from './dinheiro';
 import { LogoCampo } from './logoCampo';
 import type { TipoImagemLogo } from './logoValidacao';
+import { agendarExclusao, caminhoMarca, contentTypeImagem, remocaoSegura, validarFonte } from './arquivoMarca';
 
 type Formato = { id: string; canal: string; formato: string; tipo: string; proporcao: string | null; ordem: number };
 type Fonte = { id: string; nome: string; url: string | null };
@@ -227,15 +228,15 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     setSecao(s);
   };
 
-  const enviarLogo = async (
-    campo: 'logo_path' | 'logo_clara_path',
+  const enviarImagem = async (
+    campo: 'logo_path' | 'logo_clara_path' | 'imagem_path',
     file: File,
     tipo: TipoImagemLogo,
     extensao: TipoImagemLogo,
   ): Promise<string | null> => {
     if (!supabase || !admin) return 'Não foi possível enviar. Tente de novo.';
-    const path = `${conta.id}/${campo}.${extensao}`;
-    const contentType = tipo === 'jpg' ? 'image/jpeg' : `image/${tipo}`;
+    const path = caminhoMarca(conta.id, campo, extensao);
+    const contentType = contentTypeImagem(tipo);
     try {
       const { error } = await supabase.storage.from('marca')
         .upload(path, file, { upsert: true, contentType });
@@ -243,12 +244,7 @@ export function Configuracoes({ conta, onContaAtualizada }: {
         const mensagem = erroPt(error.message);
         return mensagem !== error.message ? mensagem : 'Não foi possível enviar. Tente de novo.';
       }
-      setLogoApagar(paths => {
-        const atuais = paths.filter(p => p !== path);
-        return ident[campo] && ident[campo] !== path
-          ? [...new Set([...atuais, ident[campo]])]
-          : atuais;
-      });
+      setLogoApagar(paths => agendarExclusao(paths, ident[campo], path));
       setIdent(i => ({ ...i, [campo]: path }));
       setLogoRevision(revision => revision + 1);
       setAviso('Arquivo enviado. Salve a seção para guardar.');
@@ -261,18 +257,23 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     }
   };
 
-  const enviar = async (campo: 'imagem_path' | 'fonte_arquivo_path', file: File | undefined) => {
+  const enviarFonte = async (file: File | undefined) => {
     if (!supabase || !admin || !file) return;
     setMsgErro('');
     setAviso('');
-    const ext = file.name.split('.').pop()?.toLowerCase() || 'bin';
-    const path = `${conta.id}/${campo}.${ext}`;
+    const validacao = validarFonte({ nome: file.name, tamanho: file.size });
+    if (validacao.ok === false) {
+      setMsgErro(validacao.erro);
+      return;
+    }
+    const path = caminhoMarca(conta.id, 'fonte_arquivo_path', validacao.extensao);
     const { error } = await supabase.storage.from('marca').upload(path, file, {
-      upsert: true, contentType: file.type || undefined,
+      upsert: true, contentType: validacao.contentType,
     });
     if (error) setMsgErro(erroPt(error.message));
     else {
-      setIdent(i => ({ ...i, [campo]: path }));
+      setIdent(i => ({ ...i, fonte_arquivo_path: path }));
+      setLogoRevision(revision => revision + 1);
       setAviso('Arquivo enviado. Salve a seção para guardar.');
     }
   };
@@ -309,8 +310,7 @@ export function Configuracoes({ conta, onContaAtualizada }: {
           account_id: conta.id, ...ident, atualizado_em: new Date().toISOString(),
         }, { onConflict: 'account_id' });
         if (error) throw error;
-        const paths = [...new Set(logoApagar)].filter(path =>
-          path !== ident.logo_path && path !== ident.logo_clara_path);
+        const paths = remocaoSegura(logoApagar, ident);
         if (paths.length) {
           const { error: erroRemocao } = await supabase.storage.from('marca').remove(paths);
           if (erroRemocao) {
@@ -470,16 +470,21 @@ export function Configuracoes({ conta, onContaAtualizada }: {
           <Area label="Regras de uso da marca" value={ident.regras} onChange={(v) => setIdent({ ...ident, regras: v })} disabled={!admin} />
           <LogoCampo label="Logo" path={ident.logo_path} accountId={conta.id} disabled={!admin}
             resetKey={logoResetKey}
-            onUpload={(file, tipo, extensao) => enviarLogo('logo_path', file, tipo, extensao)}
+            onUpload={(file, tipo, extensao) => enviarImagem('logo_path', file, tipo, extensao)}
             onPathChange={(path) => setIdent(i => ({ ...i, logo_path: path }))}
             onScheduleDelete={(path) => setLogoApagar(paths => [...new Set([...paths, path])])} />
           <LogoCampo label="Logo clara" path={ident.logo_clara_path} accountId={conta.id} logoClara disabled={!admin}
             resetKey={logoResetKey}
-            onUpload={(file, tipo, extensao) => enviarLogo('logo_clara_path', file, tipo, extensao)}
+            onUpload={(file, tipo, extensao) => enviarImagem('logo_clara_path', file, tipo, extensao)}
             onPathChange={(path) => setIdent(i => ({ ...i, logo_clara_path: path }))}
             onScheduleDelete={(path) => setLogoApagar(paths => [...new Set([...paths, path])])} />
-          <Arquivo label="Imagem de apoio" path={ident.imagem_path} disabled={!admin} onPick={(f) => enviar('imagem_path', f)} />
-          <Arquivo label="Arquivo da fonte" path={ident.fonte_arquivo_path} disabled={!admin} onPick={(f) => enviar('fonte_arquivo_path', f)} />
+          <LogoCampo label="Imagem de apoio" path={ident.imagem_path} accountId={conta.id} disabled={!admin}
+            descricao="PNG, WebP ou JPG, até 2 MB. Serve de referência de estilo para as imagens geradas."
+            resetKey={logoResetKey}
+            onUpload={(file, tipo, extensao) => enviarImagem('imagem_path', file, tipo, extensao)}
+            onPathChange={(path) => setIdent(i => ({ ...i, imagem_path: path }))}
+            onScheduleDelete={(path) => setLogoApagar(paths => [...new Set([...paths, path])])} />
+          <Arquivo label="Arquivo da fonte" path={ident.fonte_arquivo_path} disabled={!admin} onPick={enviarFonte} />
         </Group>}
 
         {secao === 'redes' && <Group heading="Redes">
