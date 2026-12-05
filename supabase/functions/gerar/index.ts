@@ -1,8 +1,15 @@
 import { createClient } from "npm:@supabase/supabase-js@2.120.0";
 import type { SupabaseClient } from "npm:@supabase/supabase-js@2.120.0";
 import { corsHeaders as supabaseCorsHeaders } from "npm:@supabase/supabase-js@2.120.0/cors";
-import { processarFila } from "./worker.ts";
-import type { WorkerLog, WorkerPort } from "./worker.ts";
+import { ConfiguracaoError, processarFila } from "./worker.ts";
+import type {
+  ConceitoDaFonte,
+  ConfiguracaoGeracao,
+  ConfigUsada,
+  IdentidadeGeracao,
+  WorkerLog,
+  WorkerPort,
+} from "./worker.ts";
 
 const ORIGENS = new Set([
   "https://ninho-caiman.netlify.app",
@@ -115,7 +122,33 @@ function criarAuthClient(
   return client as unknown as AuthClient;
 }
 
-function criarWorkerPort(
+function strings(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((item): item is string => typeof item === "string");
+}
+
+function identidadeDaLinha(data: Record<string, unknown>): IdentidadeGeracao {
+  return {
+    cor_primaria: typeof data.cor_primaria === "string"
+      ? data.cor_primaria
+      : "",
+    cor_secundaria: typeof data.cor_secundaria === "string"
+      ? data.cor_secundaria
+      : "",
+    fonte_titulo: typeof data.fonte_titulo === "string"
+      ? data.fonte_titulo
+      : "",
+    fonte_texto: typeof data.fonte_texto === "string" ? data.fonte_texto : "",
+    regras: typeof data.regras === "string" ? data.regras : "",
+    logo_path: typeof data.logo_path === "string" ? data.logo_path : "",
+    imagem_path: typeof data.imagem_path === "string" ? data.imagem_path : "",
+    atualizado_em: typeof data.atualizado_em === "string"
+      ? data.atualizado_em
+      : null,
+  };
+}
+
+export function criarWorkerPort(
   url: string,
   secretKey: string,
   fetcher: typeof fetch,
@@ -129,6 +162,109 @@ function criarWorkerPort(
     global: { fetch: fetcher },
   }) as SupabaseClient;
 
+  async function lerIdentidadeVisual(
+    accountId: string,
+  ): Promise<IdentidadeGeracao | null> {
+    const { data, error } = await client.from("identidade_visual")
+      .select(
+        "cor_primaria,cor_secundaria,fonte_titulo,fonte_texto,regras,logo_path,imagem_path,atualizado_em",
+      )
+      .eq("account_id", accountId).maybeSingle();
+    if (error) {
+      throw new ConfiguracaoError(
+        "Não foi possível ler a identidade visual da conta.",
+        false,
+      );
+    }
+    return data ? identidadeDaLinha(data as Record<string, unknown>) : null;
+  }
+
+  async function lerConfiguracao(
+    accountId: string,
+    pecaId: string,
+    canal: string,
+  ): Promise<ConfiguracaoGeracao> {
+    const conta = await client.from("accounts")
+      .select("publico_geral,tom_de_voz").eq("id", accountId).maybeSingle();
+    if (conta.error) {
+      throw new ConfiguracaoError(
+        "Não foi possível ler a configuração da conta.",
+        false,
+      );
+    }
+    if (!conta.data) {
+      throw new ConfiguracaoError("Conta não encontrada para o job.", true);
+    }
+
+    const peca = await client.from("pecas").select("persona_id")
+      .eq("id", pecaId).eq("account_id", accountId).maybeSingle();
+    if (peca.error) {
+      throw new ConfiguracaoError(
+        "Não foi possível ler a configuração da peça.",
+        false,
+      );
+    }
+    if (!peca.data) {
+      throw new ConfiguracaoError("Peça não encontrada nesta conta.", true);
+    }
+
+    const personaId = typeof peca.data.persona_id === "string"
+      ? peca.data.persona_id
+      : null;
+    let persona: ConfiguracaoGeracao["persona"] = null;
+    let personasRede: ConfiguracaoGeracao["personas_rede"] = [];
+    if (personaId) {
+      const selecionada = await client.from("personas")
+        .select("id,nome,descricao").eq("id", personaId)
+        .eq("account_id", accountId).maybeSingle();
+      if (selecionada.error) {
+        throw new ConfiguracaoError(
+          "Não foi possível ler a persona da peça.",
+          false,
+        );
+      }
+      if (!selecionada.data) {
+        throw new ConfiguracaoError(
+          "Persona da peça não encontrada nesta conta.",
+          true,
+        );
+      }
+      persona = {
+        id: selecionada.data.id,
+        nome: selecionada.data.nome,
+        descricao: selecionada.data.descricao,
+      };
+    } else {
+      const rede = await client.from("personas")
+        .select("id,nome,descricao,redes").eq("account_id", accountId)
+        .contains("redes", [canal]);
+      if (rede.error) {
+        throw new ConfiguracaoError(
+          "Não foi possível ler as personas da rede.",
+          false,
+        );
+      }
+      personasRede = (rede.data ?? []).map((item) => ({
+        id: item.id,
+        nome: item.nome,
+        descricao: item.descricao,
+      }));
+    }
+
+    return {
+      publico_geral: typeof conta.data.publico_geral === "string"
+        ? conta.data.publico_geral
+        : "",
+      tom_de_voz: typeof conta.data.tom_de_voz === "string"
+        ? conta.data.tom_de_voz
+        : "",
+      persona_id: personaId,
+      persona,
+      personas_rede: personasRede,
+      identidade: await lerIdentidadeVisual(accountId),
+    };
+  }
+
   return {
     async rpc(name, args = {}) {
       const result = await client.rpc(name, args);
@@ -140,7 +276,7 @@ function criarWorkerPort(
       if (error || !data) return null;
       return { n: data.n, asset_paths: data.asset_paths ?? [] };
     },
-    async lerConceito(pecaId, versaoId) {
+    async lerConceito(pecaId, versaoId): Promise<ConceitoDaFonte | null> {
       const { data, error } = await client.from("jobs").select("saida")
         .eq("peca_id", pecaId).eq("versao_id", versaoId)
         .eq("tipo", "gerar_texto").eq("status", "ok")
@@ -153,12 +289,39 @@ function criarWorkerPort(
         typeof value.cena !== "string" || typeof value.clima !== "string" ||
         typeof value.cores_da_marca !== "string"
       ) return null;
-      return {
+      const conceito: ConceitoDaFonte = {
         cena: value.cena,
         clima: value.clima,
         cores_da_marca: value.cores_da_marca,
       };
+      if (object(data.saida.config_usada)) {
+        const usada = data.saida.config_usada;
+        const configUsada: ConfigUsada = {
+          campos: strings(usada.campos),
+          identidade_visual_atualizado_em:
+            typeof usada.identidade_visual_atualizado_em === "string"
+              ? usada.identidade_visual_atualizado_em
+              : null,
+          persona: typeof usada.persona === "string"
+            ? usada.persona
+            : typeof data.saida.persona === "string"
+            ? data.saida.persona
+            : null,
+          avisos: strings(usada.avisos),
+        };
+        conceito.config_usada = configUsada;
+      } else if (typeof data.saida.persona === "string") {
+        conceito.config_usada = {
+          campos: [],
+          identidade_visual_atualizado_em: null,
+          persona: data.saida.persona,
+          avisos: [],
+        };
+      }
+      return conceito;
     },
+    lerConfiguracao,
+    lerIdentidadeVisual,
     async lerAncora(loteId) {
       const { data: lote, error } = await client.from("lotes")
         .select("peca_ancora_id").eq("id", loteId).maybeSingle();
@@ -178,6 +341,31 @@ function criarWorkerPort(
         bytes: new Uint8Array(await data.arrayBuffer()),
         mimeType: data.type,
       };
+    },
+    async baixarImagemApoio(path, timeoutMs) {
+      if (timeoutMs <= 0) return null;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        // shortcut: o timeout vence a corrida, mas não aborta o download em segundo plano.
+        const download = client.storage.from("marca").download(path)
+          .catch(() => null);
+        const resultado = await Promise.race([
+          download,
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), timeoutMs);
+          }),
+        ]);
+        if (!resultado || resultado.error || !resultado.data) return null;
+        if (resultado.data.size > 2 * 1024 * 1024) return null;
+        return {
+          bytes: new Uint8Array(await resultado.data.arrayBuffer()),
+          mimeType: resultado.data.type,
+        };
+      } catch {
+        return null;
+      } finally {
+        if (timer !== undefined) clearTimeout(timer);
+      }
     },
     async enviarImagem(path, bytes, mimeType) {
       const { error } = await client.storage.from("pecas").upload(path, bytes, {

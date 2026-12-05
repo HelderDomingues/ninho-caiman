@@ -133,6 +133,173 @@ Deno.test("POST inválido não chama worker nem devolve token", async () => {
   assertIgual(calls.length, 0, "worker não inicia sem usuário");
 });
 
+Deno.test("service config adapter scopes every read to the job account", async () => {
+  type ConfigPort = WorkerPort & {
+    lerConfiguracao(
+      accountId: string,
+      pecaId: string,
+      canal: string,
+    ): Promise<{
+      publico_geral: string;
+      tom_de_voz: string;
+      persona_id: string | null;
+      personas_rede: Array<{ id: string; nome: string; descricao: string }>;
+      identidade: { atualizado_em: string } | null;
+    }>;
+  };
+  const module = await import("./index.ts") as unknown as {
+    criarWorkerPort?: (
+      url: string,
+      secretKey: string,
+      fetcher: typeof fetch,
+    ) => ConfigPort;
+  };
+  assert(
+    typeof module.criarWorkerPort === "function",
+    "service port factory must be exportable for adapter tests",
+  );
+
+  const requests: Array<{ url: URL; method: string }> = [];
+  const fakeFetch: typeof fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    requests.push({ url, method: init.method ?? "GET" });
+    if (url.pathname.endsWith("/accounts")) {
+      return Response.json({
+        publico_geral: "Público A",
+        tom_de_voz: "Tom A",
+      });
+    }
+    if (url.pathname.endsWith("/pecas")) {
+      return Response.json({ persona_id: null });
+    }
+    if (url.pathname.endsWith("/personas")) {
+      return Response.json([{
+        id: "persona-a",
+        nome: "Gestor",
+        descricao: "Decide com pouco tempo",
+        redes: ["Instagram"],
+      }]);
+    }
+    if (url.pathname.endsWith("/identidade_visual")) {
+      return Response.json({
+        cor_primaria: "#123456",
+        cor_secundaria: "#abcdef",
+        fonte_titulo: "Inter",
+        fonte_texto: "Inter",
+        regras: "",
+        logo_path: "account-1/logo.png",
+        imagem_path: "account-1/imagem_path.webp",
+        atualizado_em: "2026-12-04T00:00:00Z",
+      });
+    }
+    return Response.json({});
+  };
+
+  const port = module.criarWorkerPort!(
+    "https://supabase.test.invalid",
+    "service-key-test",
+    fakeFetch,
+  );
+  const config = await port.lerConfiguracao(
+    "account-1",
+    "piece-1",
+    "Instagram",
+  );
+  assert(config.publico_geral === "Público A", "lê público da conta");
+  assert(config.personas_rede[0]?.nome === "Gestor", "lê persona da rede");
+  assert(
+    config.identidade?.atualizado_em === "2026-12-04T00:00:00Z",
+    "lê timestamp da identidade visual",
+  );
+  assert(
+    requests.every((request) => request.method === "GET"),
+    "config reads do not write",
+  );
+  const accountUrl = requests.find((request) =>
+    request.url.pathname.endsWith("/accounts")
+  )?.url;
+  const pecaUrl = requests.find((request) =>
+    request.url.pathname.endsWith("/pecas")
+  )?.url;
+  const personaUrl = requests.find((request) =>
+    request.url.pathname.endsWith("/personas")
+  )?.url;
+  const identityUrl = requests.find((request) =>
+    request.url.pathname.endsWith("/identidade_visual")
+  )?.url;
+  assert(
+    accountUrl?.searchParams.get("id") === "eq.account-1",
+    "account id filter",
+  );
+  assert(pecaUrl?.searchParams.get("id") === "eq.piece-1", "piece id filter");
+  assert(
+    pecaUrl?.searchParams.get("account_id") === "eq.account-1",
+    "piece account filter",
+  );
+  assert(
+    personaUrl?.searchParams.get("account_id") === "eq.account-1",
+    "persona account filter",
+  );
+  assert(
+    personaUrl?.searchParams.get("redes")?.includes("Instagram"),
+    "persona network filter",
+  );
+  assert(
+    identityUrl?.searchParams.get("account_id") === "eq.account-1",
+    "identity account filter",
+  );
+});
+
+Deno.test("persona de outra conta falha terminal sem fallback de rede", async () => {
+  const requests: URL[] = [];
+  const fakeFetch: typeof fetch = async (input) => {
+    const url = new URL(String(input));
+    requests.push(url);
+    if (url.pathname.endsWith("/accounts")) {
+      return Response.json({ publico_geral: "Público A", tom_de_voz: "Tom A" });
+    }
+    if (url.pathname.endsWith("/pecas")) {
+      return Response.json({ persona_id: "persona-other" });
+    }
+    if (url.pathname.endsWith("/personas")) return Response.json(null);
+    if (url.pathname.endsWith("/identidade_visual")) return Response.json(null);
+    return Response.json({});
+  };
+  const module = await import("./index.ts") as unknown as {
+    criarWorkerPort: (
+      url: string,
+      secretKey: string,
+      fetcher: typeof fetch,
+    ) => WorkerPort;
+  };
+  const port = module.criarWorkerPort(
+    "https://supabase.test.invalid",
+    "service-key-test",
+    fakeFetch,
+  );
+  try {
+    await port.lerConfiguracao("account-1", "piece-1", "Instagram");
+    throw new Error("persona de outra conta deveria falhar");
+  } catch (error) {
+    assert(error instanceof Error, "erro esperado");
+    assert(
+      error.constructor.name === "ConfiguracaoError" &&
+        (error as unknown as { final: boolean }).final === true,
+      "falha terminal",
+    );
+  }
+  const personaUrl = requests.find((url) => url.pathname.endsWith("/personas"));
+  assert(
+    personaUrl?.searchParams.get("id") === "eq.persona-other" &&
+      personaUrl.searchParams.get("account_id") === "eq.account-1",
+    "busca a persona somente na conta do job",
+  );
+  assert(
+    !personaUrl.searchParams.has("redes"),
+    "não tenta fallback de persona da rede",
+  );
+});
+
 function assertIgual<T>(obtido: T, esperado: T, nome: string) {
   if (obtido !== esperado) {
     throw new Error(`${nome}: esperado ${esperado}, obtido ${obtido}`);

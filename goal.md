@@ -64,41 +64,63 @@ Data: 04/12/2026.
 
 ## Objetivo
 Processar jobs de texto e imagem por uma Edge Function autenticada, usando a fila
-0010, contexto e RPCs de service role, sem expor conteúdo de job ou secrets.
+0010 e toda a configuração da conta relevante à geração, sem expor conteúdo de job
+ou secrets.
 
 ## Escopo
 - `supabase/functions/gerar/`: CORS limitado ao Netlify e localhost, validação do
   JWT, recuperação e processamento de até 3 jobs em orçamento de 100 s, sem
-  iniciar job novo a partir de 40 s, Gemini por REST, validação/limpeza, custos
-  e logs sem conteúdo sensível.
+  iniciar job novo a partir de 40 s; texto/imagem recebem a configuração da
+  conta pelo contexto existente e leituras read-only do `service_role`.
 - `0011_geracao_falha_terminal.sql` e teste: falha terminal por RPC service-role
   e negar leitura de `jobs.saida` a `authenticated`, preservando a view de progresso.
+- `jobs.saida.config_usada` registra nomes de campos, timestamp de identidade
+  visual, persona e avisos, sem valores privados, paths ou conteúdo de arquivos.
 - `supabase/config.toml`, README da função e atualizações em `AGENTS.md`.
 
 ## Fora do escopo
-Chamadas Gemini reais, pagamento, deploy, mudanças no frontend, nas migrações
-0001 a 0010 e publicação em redes sociais. Nenhum commit.
+Chamadas Gemini reais, pagamento, deploy, mudanças de schema/migrations,
+frontend e publicação em redes sociais. Não editar `0010`/`0011`, nem commitar
+`supabase/.temp/*`. Nenhum commit.
 
 ## Comportamentos que não podem quebrar
 RLS por conta, fila `pegar_job`/`concluir_job`/`falhar_job`, gates de imagem,
-limites de gasto, `v_lote_progresso`, leitura de metadados seguros de jobs e
-`jobs.saida` inacessível pelo Data API a usuários autenticados.
+limites de gasto por `pode_gastar`, `v_lote_progresso`, leitura de metadados
+seguros de jobs e `jobs.saida` inacessível pelo Data API a usuários autenticados.
 
 ## Critérios de aceite
-1. `0011_geracao_falha_terminal_test.sql` passa em PGlite; testes 0004, 0005,
-   0006, 0007, 0009 e 0010 continuam passando.
-2. `deno test` e `deno check index.ts` passam em
-   `supabase/functions/gerar/`.
-3. Todos os cenários Gemini usam `fetch` simulado. Nenhum teste faz chamada real.
-4. `verify_jwt = true`; CORS só autoriza
+1. `deno test` e `deno check index.ts` passam em
+   `supabase/functions/gerar/`; todos os cenários Gemini e Storage usam doubles
+   simulados, sem chamadas de rede reais.
+2. Prompts de texto incluem marca geral, ajuste de rede e persona resolvida;
+   prompts de imagem incluem identidade visual e nunca pedem texto/logo. Cor
+   inválida só passa como descrição se tiver letras, espaços ou hífen e até 40
+   caracteres Unicode; demais valores são omitidos com aviso.
+3. Imagem de apoio é limitada a 2 MiB, baixada só até o limite total de 40 s,
+   e falha/invalidade resulta em fallback anotado sem impedir a geração.
+4. `config_usada` e `saida.persona` contêm apenas metadados permitidos; o
+   preflight de imagem inclui texto e referências, vale 127 centavos e passa por
+   `pode_gastar`. Com teto de R$3 (300 centavos), o preflight é comparado ao teto
+   e o custo real de input mais imagem é registrado; a corrida concorrente do
+   gate continua aceita. Persona explicitamente ligada a outra conta falha
+   terminalmente sem fallback.
+5. `verify_jwt = true`; CORS só autoriza
    `https://ninho-caiman.netlify.app` e `http://localhost:5173`.
-5. IDs e preços são os confirmados na documentação atual do Google, com link
-   no código e no README; a tarifa de saída é citada exatamente como `$2.50`.
-6. Aplicar e testar a 0011 no Supabase de teste, configurar o secret e confirmar
-   pagamento são ações do Helder antes da primeira chamada real.
+6. IDs, suporte a até 14 imagens e custos de referências têm fontes oficiais
+   citadas no README.
+7. README informa que `gerar` precisa de redeploy após merge e não contém a
+   instrução antiga de esperar pelo pagamento para o primeiro teste.
+8. Não há alteração de schema; `0010`/`0011` permanecem intactas.
+9. Aplicar/testar `0011` no Supabase de teste e configurar o secret continuam
+   pré-requisitos operacionais do deploy/uso.
 
 ## Rollback
 Não aplique a função antes da 0011. Se o deploy precisar ser interrompido,
 despublique/desative `gerar`; se 0011 já tiver sido aplicada, faça eventual
 rollback apenas com nova migração revisada. Não restaure SELECT amplo em `jobs`
 sem decisão explícita, pois isso torna `jobs.saida` visível pela API.
+
+Para este adendo, o rollback é somente reverter a função/documentação; não há
+schema ou configuração remota para desfazer. A corrida concorrente do
+`pode_gastar` permanece como dívida técnica aceita; o preflight continua sendo
+uma checagem, não uma reserva atômica.

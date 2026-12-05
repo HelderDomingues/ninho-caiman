@@ -1,6 +1,7 @@
 import {
   calcularCustoImagemCentavos,
   calcularCustoTexto,
+  estimarCustoImagemCentavos,
   estimarCustoTextoCentavos,
 } from "./custo.ts";
 
@@ -37,8 +38,17 @@ Deno.test("tokens ausentes não são tratados como custo zero", () => {
   assertIgual(custo.custoCentavos, null, "custo ausente");
 });
 
-Deno.test("imagem 1K custa 19 centavos com USD_BRL 5.5", () => {
-  assertIgual(calcularCustoImagemCentavos(), 19, "custo de imagem");
+Deno.test("imagem 1K sem entrada custa 19 centavos com USD_BRL 5.5", () => {
+  assertIgual(calcularCustoImagemCentavos(0), 19, "custo de imagem");
+});
+
+Deno.test("preflight de imagem inclui 131072 tokens e custa 127 centavos", () => {
+  assertIgual(estimarCustoImagemCentavos(), 127, "estimativa superior");
+  assertIgual(calcularCustoImagemCentavos(null), 127, "sem usage usa teto");
+});
+
+Deno.test("custo real de imagem soma tokens de entrada ao valor 1K", () => {
+  assertIgual(calcularCustoImagemCentavos(1_000), 20, "entrada real");
 });
 
 Deno.test("preflight textual usa limite de saída e arredonda para cima", () => {

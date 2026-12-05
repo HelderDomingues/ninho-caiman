@@ -1,8 +1,13 @@
 import { montarPromptImagem, montarPromptTexto } from "./prompts.ts";
-import type { ConceitoVisual, ContextoGeracao } from "./prompts.ts";
+import type {
+  ConceitoVisual,
+  ContextoGeracao,
+  PersonaGeracao,
+} from "./prompts.ts";
 import {
   calcularCustoImagemCentavos,
   calcularCustoTexto,
+  estimarCustoImagemCentavos,
   estimarCustoTextoCentavos,
 } from "./custo.ts";
 import {
@@ -30,15 +35,67 @@ export type WorkerJob = {
 
 export type RpcReply = { data: unknown; error: unknown | null };
 export type VersionInfo = { n: number; asset_paths: string[] };
+
+export type IdentidadeGeracao = {
+  cor_primaria: string;
+  cor_secundaria: string;
+  fonte_titulo: string;
+  fonte_texto: string;
+  regras: string;
+  logo_path: string;
+  imagem_path: string;
+  atualizado_em: string | null;
+};
+
+export type ConfiguracaoGeracao = {
+  publico_geral: string;
+  tom_de_voz: string;
+  persona_id: string | null;
+  persona: PersonaGeracao | null;
+  personas_rede: PersonaGeracao[];
+  identidade: IdentidadeGeracao | null;
+};
+
+export type ConfigUsada = {
+  campos: string[];
+  identidade_visual_atualizado_em: string | null;
+  persona: string | null;
+  avisos: string[];
+};
+
+export type ConceitoDaFonte = ConceitoVisual & {
+  config_usada?: ConfigUsada;
+};
+
+export class ConfiguracaoError extends Error {
+  constructor(message: string, readonly final: boolean) {
+    super(message);
+    this.name = "ConfiguracaoError";
+  }
+}
+
 export interface WorkerPort {
   rpc(name: string, args?: Record<string, unknown>): Promise<RpcReply>;
   lerVersao(versaoId: string): Promise<VersionInfo | null>;
-  lerConceito(pecaId: string, versaoId: string): Promise<ConceitoVisual | null>;
+  lerConceito(
+    pecaId: string,
+    versaoId: string,
+  ): Promise<ConceitoDaFonte | null>;
   lerAncora(
     loteId: string,
   ): Promise<{ peca_id: string; versao_id: string } | null>;
+  lerConfiguracao(
+    accountId: string,
+    pecaId: string,
+    canal: string,
+  ): Promise<ConfiguracaoGeracao>;
+  lerIdentidadeVisual(accountId: string): Promise<IdentidadeGeracao | null>;
   baixarReferencia(
     path: string,
+  ): Promise<{ bytes: Uint8Array; mimeType: string } | null>;
+  baixarImagemApoio(
+    path: string,
+    timeoutMs: number,
   ): Promise<{ bytes: Uint8Array; mimeType: string } | null>;
   enviarImagem(
     path: string,
@@ -62,6 +119,9 @@ const MAX_JOBS = 3;
 const MAX_REQUEST_MS = 100_000;
 const STOP_CLAIMING_MS = 40_000;
 const FINALIZE_RESERVE_MS = 10_000;
+const MAX_APOIO_BYTES = 2 * 1024 * 1024;
+const AVISO_ARTE_REUTILIZADA =
+  "arte reaproveitada; nenhuma configuração foi enviada ao modelo";
 const EXT_POR_MAGIC: Array<
   { ext: string; mime: string; magic(bytes: Uint8Array): boolean }
 > = [
@@ -210,9 +270,27 @@ async function etapaTexto(
     return "erro";
   }
 
-  const prompt = montarPromptTexto(contexto);
+  const config = await port.lerConfiguracao(
+    job.account_id,
+    job.peca_id,
+    contexto.formato.canal,
+  );
+  const contextoCompleto: ContextoGeracao = {
+    ...contexto,
+    conta: {
+      ...contexto.conta,
+      publico_geral: config.publico_geral,
+      tom_de_voz: config.tom_de_voz,
+    },
+    peca: { ...contexto.peca, persona_id: config.persona_id },
+    persona: config.persona,
+    personas_rede: config.personas_rede,
+    identidade: config.identidade,
+  };
+  const prompt = montarPromptTexto(contextoCompleto);
   const requestBytes =
-    new TextEncoder().encode(JSON.stringify(montarCorpoTexto(prompt))).length;
+    new TextEncoder().encode(JSON.stringify(montarCorpoTexto(prompt.texto)))
+      .length;
   const custoEstimado = estimarCustoTextoCentavos(
     requestBytes,
     MAX_OUTPUT_TOKENS,
@@ -249,11 +327,19 @@ async function etapaTexto(
   let usage: GeminiTextoUsage | null = null;
   let saida;
   try {
-    const resposta = await chamarGeminiTexto(prompt, apiKey, fetcher, timeout);
+    const resposta = await chamarGeminiTexto(
+      prompt.texto,
+      apiKey,
+      fetcher,
+      timeout,
+    );
     usage = resposta.usage;
     saida = parsearTexto(resposta.texto, {
-      limite_chamada: contexto.formato.limite_chamada,
-      limite_legenda: contexto.formato.limite_legenda,
+      limite_chamada: contextoCompleto.formato.limite_chamada,
+      limite_legenda: contextoCompleto.formato.limite_legenda,
+      persona_fixa: config.persona?.nome ?? null,
+      personas_disponiveis: config.personas_rede,
+      regras_cadastradas: !!config.identidade?.regras.trim(),
     });
   } catch (error) {
     if (error instanceof GeminiError && error.usage) usage = error.usage;
@@ -287,9 +373,20 @@ async function etapaTexto(
   }
 
   await registrarUsoTexto(port, job, usage, false);
+  const configUsada: ConfigUsada = {
+    campos: prompt.campos,
+    identidade_visual_atualizado_em: config.identidade?.atualizado_em ?? null,
+    persona: saida.persona,
+    avisos: prompt.avisos,
+  };
   await rpc(port, "concluir_job", {
     p_id: job.id,
-    p_saida: { etapa: "texto", visual_conceito: saida.visual_conceito },
+    p_saida: {
+      etapa: "texto",
+      visual_conceito: saida.visual_conceito,
+      persona: saida.persona,
+      config_usada: configUsada,
+    },
   });
   return "ok";
 }
@@ -298,6 +395,7 @@ async function registrarUsoImagem(
   port: WorkerPort,
   job: WorkerJob,
   descartada: boolean,
+  totalInputTokens: number | null = null,
 ) {
   await rpc(port, "registrar_uso", {
     p_account_id: job.account_id,
@@ -306,9 +404,9 @@ async function registrarUsoImagem(
     p_etapa: "imagem",
     p_provedor: "gemini",
     p_modelo: MODELOS_GEMINI.imagem,
-    p_tokens_entrada: null,
+    p_tokens_entrada: totalInputTokens,
     p_tokens_saida: null,
-    p_custo_centavos: calcularCustoImagemCentavos(),
+    p_custo_centavos: calcularCustoImagemCentavos(totalInputTokens),
     p_descartada: descartada,
   });
 }
@@ -316,9 +414,8 @@ async function registrarUsoImagem(
 async function conceitoParaImagem(
   port: WorkerPort,
   job: WorkerJob,
-  contexto: ContextoGeracao,
   modo: "conceito" | "familia",
-): Promise<ConceitoVisual | null> {
+): Promise<ConceitoDaFonte | null> {
   if (modo === "conceito") {
     if (!job.peca_id || !job.versao_id) return null;
     return await port.lerConceito(job.peca_id, job.versao_id);
@@ -362,14 +459,24 @@ async function etapaImagem(
   if (existingPath) {
     await rpc(port, "concluir_job", {
       p_id: job.id,
-      p_saida: { etapa: "imagem", path: existingPath, reutilizada: true },
+      p_saida: {
+        etapa: "imagem",
+        path: existingPath,
+        reutilizada: true,
+        config_usada: {
+          campos: [],
+          identidade_visual_atualizado_em: null,
+          persona: null,
+          avisos: [AVISO_ARTE_REUTILIZADA],
+        } satisfies ConfigUsada,
+      },
     });
     return "ok";
   }
 
   const gasto = await rpc(port, "pode_gastar", {
     p_lote_id: job.lote_id,
-    p_custo_centavos: calcularCustoImagemCentavos(),
+    p_custo_centavos: estimarCustoImagemCentavos(),
   });
   if (!objeto(gasto) || gasto.ok !== true) {
     await falhar(
@@ -386,13 +493,13 @@ async function etapaImagem(
   }
 
   const modo = contexto.job.entrada.modo === "familia" ? "familia" : "conceito";
-  const conceito = await conceitoParaImagem(port, job, contexto, modo);
+  const conceito = await conceitoParaImagem(port, job, modo);
   if (!conceito) {
     await falhar(port, job, "Conceito visual não disponível.", true);
     return "erro";
   }
 
-  let referencia: { bytes: Uint8Array; mimeType: string } | undefined;
+  const referencias: Array<{ bytes: Uint8Array; mimeType: string }> = [];
   if (modo === "familia") {
     const refPath = contexto.visual_ref_path;
     if (!refPath || !refPath.startsWith(`${job.account_id}/`)) {
@@ -414,10 +521,30 @@ async function etapaImagem(
       await falhar(port, job, "Imagem de referência inválida.", true);
       return "erro";
     }
-    referencia = { bytes: baixada.bytes, mimeType: tipoReferencia.mime };
+    referencias.push({ bytes: baixada.bytes, mimeType: tipoReferencia.mime });
   }
 
-  const prompt = montarPromptImagem(contexto, conceito, modo);
+  const identidade = await port.lerIdentidadeVisual(job.account_id);
+  const contextoImagem: ContextoGeracao = { ...contexto, identidade };
+  const avisosApoio: string[] = [];
+  const apoio = await baixarApoio(
+    port,
+    job,
+    identidade?.imagem_path,
+    startedAt,
+    now,
+    avisosApoio,
+  );
+  if (apoio) {
+    referencias.push(apoio);
+  }
+
+  const prompt = montarPromptImagem(
+    contextoImagem,
+    conceito,
+    modo,
+    apoio !== null,
+  );
   const timeout = geminiTimeoutMs(startedAt, now());
   if (timeout <= 0) {
     await falhar(
@@ -432,16 +559,24 @@ async function etapaImagem(
   let imagem;
   try {
     imagem = await chamarGeminiImagem(
-      prompt,
+      prompt.texto,
       aspectRatio,
       apiKey,
       fetcher,
       timeout,
-      referencia,
+      referencias,
     );
   } catch (error) {
-    if (error instanceof GeminiError && error.imageReturned) {
-      await registrarUsoImagem(port, job, true);
+    if (
+      error instanceof GeminiError &&
+      (error.imageReturned || error.totalInputTokens !== null)
+    ) {
+      await registrarUsoImagem(
+        port,
+        job,
+        true,
+        error.totalInputTokens,
+      );
     }
     const falha = costoError(error);
     await falhar(port, job, falha.mensagem, falha.final);
@@ -450,7 +585,7 @@ async function etapaImagem(
 
   const imagemReal = mimeAndExtension(imagem.bytes);
   if (!imagemReal) {
-    await registrarUsoImagem(port, job, true);
+    await registrarUsoImagem(port, job, true, imagem.totalInputTokens);
     await falhar(
       port,
       job,
@@ -469,17 +604,74 @@ async function etapaImagem(
       p_path: path,
     });
   } catch {
-    await registrarUsoImagem(port, job, true);
+    await registrarUsoImagem(port, job, true, imagem.totalInputTokens);
     await falhar(port, job, "Não foi possível salvar a imagem gerada.", false);
     return "erro";
   }
 
-  await registrarUsoImagem(port, job, false);
+  await registrarUsoImagem(port, job, false, imagem.totalInputTokens);
+  const fonte: ConfigUsada = conceito.config_usada ?? {
+    campos: [],
+    identidade_visual_atualizado_em: null,
+    persona: null,
+    avisos: [],
+  };
+  const configUsada: ConfigUsada = {
+    campos: [...new Set([...fonte.campos, ...prompt.campos])],
+    identidade_visual_atualizado_em: identidade?.atualizado_em ??
+      fonte.identidade_visual_atualizado_em,
+    persona: fonte.persona,
+    avisos: [...new Set([...fonte.avisos, ...prompt.avisos, ...avisosApoio])],
+  };
   await rpc(port, "concluir_job", {
     p_id: job.id,
-    p_saida: { etapa: "imagem", path, mime: imagemReal.mime },
+    p_saida: {
+      etapa: "imagem",
+      path,
+      mime: imagemReal.mime,
+      config_usada: configUsada,
+    },
   });
   return "ok";
+}
+
+async function baixarApoio(
+  port: WorkerPort,
+  job: WorkerJob,
+  imagemPath: string | null | undefined,
+  startedAt: number,
+  now: () => number,
+  avisos: string[],
+): Promise<{ bytes: Uint8Array; mimeType: string } | null> {
+  const path = imagemPath?.trim();
+  if (!path) {
+    avisos.push("imagem de apoio não configurada");
+    return null;
+  }
+  if (!path.startsWith(`${job.account_id}/`)) {
+    avisos.push("imagem de apoio ignorada: caminho inválido");
+    return null;
+  }
+  const timeoutMs = STOP_CLAIMING_MS - (now() - startedAt);
+  if (timeoutMs <= 0) {
+    avisos.push("imagem de apoio ignorada: tempo esgotado");
+    return null;
+  }
+  const baixada = await port.baixarImagemApoio(path, timeoutMs);
+  if (!baixada) {
+    avisos.push("imagem de apoio indisponível");
+    return null;
+  }
+  if (baixada.bytes.length > MAX_APOIO_BYTES) {
+    avisos.push("imagem de apoio ignorada: acima de 2 MiB");
+    return null;
+  }
+  const tipo = mimeAndExtension(baixada.bytes);
+  if (!tipo) {
+    avisos.push("imagem de apoio ignorada: formato inválido");
+    return null;
+  }
+  return { bytes: baixada.bytes, mimeType: tipo.mime };
 }
 
 async function processarJob(
@@ -521,7 +713,11 @@ async function processarJob(
         startedAt,
         now,
       );
-  } catch {
+  } catch (error) {
+    if (error instanceof ConfiguracaoError) {
+      await falhar(port, job, error.message, error.final);
+      return "erro";
+    }
     await falhar(port, job, "Falha interna ao processar o job.", false);
     return "erro";
   }

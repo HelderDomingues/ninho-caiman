@@ -208,3 +208,183 @@ Nenhum secret é criado nem removido pelo código.
 - Image model ID: `gemini-nano-banana-2.1`, https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1
 - API key header: https://ai.google.dev/gemini-api/docs/api-key
 - Pricing, read 04/12/2026: https://ai.google.dev/gemini-api/docs/pricing
+
+---
+
+## Adendo aprovado: configuração da conta na geração
+
+Decisão: 04/12/2026, 14h18. Este adendo amplia o P2 sem alterar o banco.
+
+### Leitura e isolamento
+
+O worker manterá `contexto_geracao(uuid)` como está e buscará os campos ausentes
+diretamente com o cliente `service_role`, somente para leitura. Essa opção evita
+uma nova migration sobre a RPC da 0010, que já está aplicada no Supabase de
+teste.
+
+As consultas extras selecionam colunas explícitas e são limitadas por
+`account_id` do job; a leitura de `pecas.persona_id` também exige
+`pecas.account_id = jobs.account_id`. A seleção de personas usa o mesmo
+`account_id`. Nenhum valor de uma conta pode ser reaproveitado para outra.
+
+Campos a carregar:
+
+- `accounts.publico_geral` e `accounts.tom_de_voz`;
+- `pecas.persona_id`;
+- campos selecionados de `personas`;
+- `identidade_visual` com cores, fontes, regras, paths e `atualizado_em`.
+
+Erro de transporte ao ler a conta ou peça não permite gerar com contexto parcial:
+o job usa `falhar_job` para tentar novamente. Conta/peça ausente ou vínculo entre
+contas inválido usa `falhar_job_final`. Uma linha de identidade visual ausente
+equivale a configuração visual vazia; a imagem de apoio pode ser omitida.
+
+### Texto e persona
+
+O prompt de texto usa `publico_geral` e `tom_de_voz` como base. `perfil` e
+`ajuste` de `account_redes` refinam a rede; o prompt declara que o ajuste da rede
+vence público/tom gerais quando houver conflito.
+
+Se `pecas.persona_id` existir, só essa persona é usada. Caso contrário, são
+carregadas as personas da mesma conta cuja coluna `redes` contém
+`formatos.canal`. Uma persona elegível é usada diretamente; várias são incluídas
+no prompt para o modelo escolher a mais adequada ao tema. O resultado estruturado
+inclui a persona escolhida e o worker valida que o nome escolhido pertence às
+opções fornecidas. A saída do job de texto registra `saida.persona`.
+
+Quando não há persona elegível, o prompt segue sem persona e a checagem inclui
+`{ item: "Persona adequada", ok: true, detalhe: "sem persona cadastrada" }`.
+Uma persona explicitamente referenciada mas inexistente ou de outra conta causa
+falha terminal; não há fallback para outra persona.
+
+A checagem do texto inclui itens separados para regras de marca, público/tom
+gerais, ajuste da rede e persona adequada, além das verificações já existentes.
+Quando `identidade_visual.regras` está vazio, o item de regras tem `ok: true` e
+detalhe exatamente `sem regras cadastradas`.
+
+### Identidade visual e imagem de apoio
+
+O prompt de imagem recebe `cor_primaria`, `cor_secundaria`, `regras`,
+`fonte_titulo` e `fonte_texto`. Cores hex válidas são passadas sem alteração;
+texto livre de cor contendo somente letras Unicode, espaços e hífen, com até 40
+caracteres Unicode, é passado apenas como descrição curta. Qualquer outro valor
+não vazio é omitido e anotado em `config_usada.avisos`.
+
+As fontes são apenas referência de clima tipográfico, nunca instrução para
+desenhar letras. O prompt e o payload continuam proibindo texto, letras,
+logotipo e marca d'água. `logo_path` permanece disponível como configuração
+para o fluxo atual do front, mas o logo nunca é baixado nem enviado ao Gemini.
+
+O worker baixa `identidade_visual.imagem_path` do bucket privado `marca` com o
+cliente `service_role`. Confere que o path começa pelo `account_id`, que o
+arquivo não excede 2 MiB e que os bytes são PNG, JPEG ou WebP. A chamada de
+download só pode continuar até o instante de 40 segundos contado do início da
+requisição; dá a ela somente o tempo restante até esse instante. Path ausente,
+erro/timeout, tamanho acima de 2 MiB ou tipo inválido não falham o job: a
+referência de apoio é omitida e um aviso sem path/bytes é guardado em
+`config_usada.avisos`.
+
+Quando enviada, a imagem de apoio é acompanhada pela instrução
+`use esta imagem como referência de estilo e assunto da marca`.
+
+No modo `conceito`, a referência válida de apoio é a única imagem de entrada. No
+modo `familia`, a arte aprovada continua como referência principal e a imagem de
+apoio entra como segunda referência. A documentação atual permite até 14 imagens
+de referência para `gemini-nano-banana-2.1`; o worker envia no máximo duas.
+Referências são ordenadas como texto, imagem principal (quando houver), imagem
+de apoio (quando houver).
+
+### Prova segura e custos
+
+Cada `concluir_job` registra `config_usada` como metadados, sem valores da
+configuração além do timestamp e nome da persona, e sem paths, prompt ou
+conteúdo de arquivos:
+
+```json
+{
+  "campos": ["accounts.publico_geral", "identidade_visual.cor_primaria"],
+  "identidade_visual_atualizado_em": "timestamp-or-null",
+  "persona": "nome-ou-null",
+  "avisos": []
+}
+```
+
+`campos` lista somente as configurações efetivamente enviadas na requisição
+multimodal; quando a imagem de apoio é enviada, lista o nome do campo
+`identidade_visual.imagem_path`, nunca seu valor. O nome da persona também fica
+em `saida.persona` no job de texto.
+`identidade_visual_atualizado_em` vem da coluna real `identidade_visual.atualizado_em`.
+No job de imagem, `config_usada` inclui a configuração do job de texto que gerou
+o conceito visual mais os campos usados na requisição de imagem. Em família, a
+configuração do conceito vem da âncora. Reaproveitamento idempotente de arte não
+cria um novo prompt: registra `campos: []` e um aviso de reaproveitamento.
+Quando a arte já existe e não há nova chamada ao modelo, `campos` fica vazio e
+`avisos` indica que a arte foi reaproveitada, sem afirmar que uma configuração
+entrou em um prompt novo.
+
+Para o preflight da imagem, o worker usa o limite de entrada do modelo
+(`131072` tokens) como estimativa superior de todo o pedido, incluindo texto e
+as referências, mais a saída 1K. Com Standard input a `$1.50` por milhão de
+tokens, output 1K a `$0.0336` por imagem e `USD_BRL = 5.5`, o preflight máximo
+arredondado é 127 centavos por geração. O valor é enviado a `pode_gastar`; o
+uso real de entrada (`usage.total_input_tokens`) é gravado em `uso_eventos` junto
+com o custo da imagem. Se a resposta não trouxer uso, o registro usa a estimativa
+superior.
+
+O teto continua vindo de `limites.teto_gasto_por_pauta_centavos`; o código não
+fixa o teto em 300 centavos. Quando a conta está configurada para R$3 (300
+centavos), o preflight de até 127 centavos é comparado com esse teto e o custo
+real de input mais imagem é registrado para as próximas verificações. O gate
+`pode_gastar` continua sendo uma checagem, não uma reserva atômica: a corrida
+entre invocações concorrentes já aceita no P2 permanece como dívida técnica.
+
+### Campos fora da geração
+
+README deve esclarecer que `fontes` (links para pesquisa), rotina de pesquisa,
+`account_formatos.ativo`, `modo_aprovacao`, limites e `identidade_visual.fonte_arquivo_path`
+não entram no prompt hoje. Os tetos continuam aplicados pelo banco; formatos
+ativos e modo de aprovação continuam aplicados pelas RPCs. README também deve
+dizer que `gerar` precisa ser redeployada depois do merge. Remover a orientação
+de adiar o primeiro teste especificamente até configurar pagamento; manter os
+nomes dos secrets e o comportamento de bloqueio quando faltam limites.
+
+### Testes e rollback
+
+Todos os testes Deno usam `fetch` e service port simulados, sem Gemini real. Os
+testes novos cobrem:
+
+- que consultas do cliente de serviço filtram por `account_id`/`peca_id` e são
+  somente leitura;
+- prompt de texto com público/tom geral, ajuste e perfil da rede, escolha
+  explícita de persona e fallback por rede quando `persona_id` é nulo;
+- prioridade do ajuste de rede, escolha de uma persona permitida quando há
+  várias, `saida.persona`, checagens sem regras/sem persona, e persona
+  explicitamente referenciada que pertence a outra conta falhando terminalmente
+  sem fallback;
+- cores hex e descrições curtas válidas, cores longas inválidas omitidas com
+  aviso; fontes como clima tipográfico, regras presentes e logo ausente do
+  prompt/payload de imagem;
+- modo `conceito` com imagem de apoio só quando válida; modo `familia` com arte
+  aprovada primeiro e apoio válido depois; ausência/tipo/tamanho inválido/timeout
+  não falham a geração e deixam aviso;
+- download de apoio concluído antes do limite de 40 s, tamanho 2 MiB aceito e
+  2 MiB + 1 byte rejeitado;
+- `config_usada.campos`, timestamp `atualizado_em`, persona e avisos sem valores
+  de configuração, paths, prompt ou bytes;
+- preflight de 127 centavos incluindo referências, bloqueio por `pode_gastar`,
+  custo real com `usage.total_input_tokens`, e uso da estimativa superior se a
+  resposta não trouxer usage;
+- ausência do sentinel de API key em todos os prompts montados.
+
+O prompt de imagem nunca pede texto para a arte.
+
+Não há mudança de schema, RLS, policies ou Storage. Rollback é somente reverter
+os arquivos da função/documentação; `0010` e `0011` não são alteradas. Não
+commitar `supabase/.temp/*`.
+
+Fontes oficiais consultadas em 04/12/2026:
+
+- Modelo e limite de entrada: https://ai.google.dev/gemini-api/docs/models/gemini-nano-banana-2.1
+- Até 14 referências e multimodal image input: https://ai.google.dev/gemini-api/docs/image-generation
+- Tokens por dimensão e usage metadata: https://ai.google.dev/gemini-api/docs/tokens
+- Campos REST de usage: https://ai.google.dev/api/interactions-api

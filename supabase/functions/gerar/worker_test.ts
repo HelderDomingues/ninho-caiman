@@ -1,5 +1,11 @@
-import { geminiTimeoutMs, processarFila } from "./worker.ts";
-import type { WorkerJob, WorkerPort } from "./worker.ts";
+import { ConfiguracaoError, geminiTimeoutMs, processarFila } from "./worker.ts";
+import type {
+  ConceitoDaFonte,
+  ConfiguracaoGeracao,
+  IdentidadeGeracao,
+  WorkerJob,
+  WorkerPort,
+} from "./worker.ts";
 import type { ConceitoVisual, ContextoGeracao } from "./prompts.ts";
 
 function assert(condicao: unknown, nome: string): asserts condicao {
@@ -80,14 +86,26 @@ function fakePort(options: {
   podeGastar?: boolean;
   version?: { n: number; asset_paths: string[] };
   anchor?: { peca_id: string; versao_id: string } | null;
-  visualConcept?: ConceitoVisual | null;
+  visualConcept?: ConceitoDaFonte | null;
   ref?: { bytes: Uint8Array; mimeType: string } | null;
+  config?: ConfiguracaoGeracao;
+  identity?: IdentidadeGeracao | null;
+  support?: { bytes: Uint8Array; mimeType: string } | null;
   uploadFails?: boolean;
 } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const uploaded: Array<{ path: string; mimeType: string }> = [];
   const downloads: string[] = [];
+  const apoioDownloads: Array<{ path: string; timeoutMs: number }> = [];
   const queue = [...(options.jobs || [])];
+  const baseContext = options.context ?? contexto;
+  const defaultIdentity: IdentidadeGeracao | null = baseContext.identidade
+    ? {
+      ...baseContext.identidade,
+      imagem_path: "",
+      atualizado_em: "2026-12-04T00:00:00Z",
+    }
+    : null;
   const port: WorkerPort = {
     async rpc(name, args = {}) {
       calls.push({ name, args });
@@ -118,6 +136,23 @@ function fakePort(options: {
     async lerAncora() {
       return options.anchor ?? { peca_id: "peca-1", versao_id: "versao-1" };
     },
+    async lerConfiguracao() {
+      return options.config ?? {
+        publico_geral: "Donos de pequenas empresas",
+        tom_de_voz: "Direto e acolhedor",
+        persona_id: null,
+        persona: null,
+        personas_rede: [],
+        identidade: options.identity === undefined
+          ? defaultIdentity
+          : options.identity,
+      };
+    },
+    async lerIdentidadeVisual() {
+      return options.identity === undefined
+        ? defaultIdentity
+        : options.identity;
+    },
     async baixarReferencia(path: string) {
       downloads.push(path);
       return options.ref ?? {
@@ -125,12 +160,16 @@ function fakePort(options: {
         mimeType: "image/png",
       };
     },
+    async baixarImagemApoio(path: string, timeoutMs: number) {
+      apoioDownloads.push({ path, timeoutMs });
+      return options.support ?? null;
+    },
     async enviarImagem(path, _bytes, mimeType) {
       uploaded.push({ path, mimeType });
       if (options.uploadFails) throw new Error("storage error details");
     },
   };
-  return { port, calls, uploaded, downloads };
+  return { port, calls, uploaded, downloads, apoioDownloads };
 }
 
 const respostaTexto: typeof fetch = async () =>
@@ -139,6 +178,7 @@ const respostaTexto: typeof fetch = async () =>
       content: {
         parts: [{
           text: JSON.stringify({
+            persona: "",
             chamada: "Aprovar primeiro",
             legenda: "Uma ideia própria, sem fonte externa.",
             texto_alternativo: "Pessoa revisa uma pauta.",
@@ -159,6 +199,21 @@ const respostaTexto: typeof fetch = async () =>
                 item: "Coerência com persona e tom",
                 ok: true,
                 detalhe: "Coerente.",
+              },
+              {
+                item: "Regras da marca",
+                ok: true,
+                detalhe: "Regras respeitadas.",
+              },
+              {
+                item: "Público e tom gerais",
+                ok: true,
+                detalhe: "Aderente.",
+              },
+              {
+                item: "Ajuste da rede",
+                ok: true,
+                detalhe: "Aderente.",
               },
             ],
           }),
@@ -378,7 +433,7 @@ Deno.test("JSON inválido registra uso descartado e falha o job", async () => {
   );
 });
 
-Deno.test("arte usa path com job id, MIME dos bytes e registra 19 centavos", async () => {
+Deno.test("arte usa path com job id, MIME dos bytes e registra estimativa sem usage", async () => {
   const { port, calls, uploaded } = fakePort({ jobs: [job("gerar_imagem")] });
   await processarFila(port, {
     apiKey: "chave-falsa-de-teste",
@@ -393,7 +448,8 @@ Deno.test("arte usa path com job id, MIME dos bytes e registra 19 centavos", asy
   assertIgual(uploaded[0].mimeType, "image/png", "MIME real");
   const uso = calls.find((call) => call.name === "registrar_uso")?.args;
   assertIgual(uso?.p_etapa, "imagem", "etapa");
-  assertIgual(uso?.p_custo_centavos, 19, "custo");
+  assertIgual(uso?.p_custo_centavos, 127, "estimativa superior sem usage");
+  assertIgual(uso?.p_tokens_entrada, null, "sem tokens de entrada");
   assertIgual(uso?.p_descartada, false, "imagem anexada");
   assert(
     calls.some((call) => call.name === "gravar_arte_versao"),
@@ -616,4 +672,406 @@ Deno.test("timeout Gemini reserva tempo para finalizar dentro do orçamento", ()
     "timeout reduzido pelo orçamento",
   );
   assertIgual(geminiTimeoutMs(0, 90_000), 0, "não inicia chamada sem reserva");
+});
+
+function respostaTextoComPersona(persona: string): typeof fetch {
+  return async () => {
+    const body = await (await respostaTexto(
+      new Request("https://fake.test"),
+    )).json();
+    const saida = JSON.parse(body.candidates[0].content.parts[0].text);
+    saida.persona = persona;
+    body.candidates[0].content.parts[0].text = JSON.stringify(saida);
+    return Response.json(body);
+  };
+}
+
+const identidadeTeste: IdentidadeGeracao = {
+  cor_primaria: "#123456",
+  cor_secundaria: "#abcdef",
+  fonte_titulo: "Inter",
+  fonte_texto: "Inter",
+  regras: "Sem logo na arte",
+  logo_path: "account-1/logo.png",
+  imagem_path: "",
+  atualizado_em: "2026-12-04T00:00:00Z",
+};
+
+Deno.test("texto usa personas da rede e registra a escolhida sem valores", async () => {
+  const config: ConfiguracaoGeracao = {
+    publico_geral: "Donos de pequenas empresas",
+    tom_de_voz: "Direto e acolhedor",
+    persona_id: null,
+    persona: null,
+    personas_rede: [
+      { id: "p1", nome: "Gestor", descricao: "Decide com pouco tempo" },
+      { id: "p2", nome: "Operador", descricao: "Executa o dia a dia" },
+    ],
+    identidade: identidadeTeste,
+  };
+  const { port, calls } = fakePort({ jobs: [job()], config });
+  const prompts: string[] = [];
+  const fetcher = respostaTextoComPersona("Operador");
+  await processarFila(port, {
+    apiKey: "fake-gemini-key-sentinel",
+    fetcher: (input, init) => {
+      prompts.push(String(init?.body ?? ""));
+      return fetcher(input, init);
+    },
+    now: () => 0,
+  });
+  assert(prompts[0].includes("Gestor"), "lista a primeira persona");
+  assert(prompts[0].includes("Operador"), "lista a segunda persona");
+  assert(
+    !prompts[0].includes("fake-gemini-key-sentinel"),
+    "prompt não contém a API key",
+  );
+  const saida = calls.find((call) => call.name === "concluir_job")?.args
+    .p_saida as Record<string, unknown>;
+  const configUsada = saida.config_usada as Record<string, unknown>;
+  assertIgual(saida.persona, "Operador", "persona na saída");
+  assertIgual(configUsada.persona, "Operador", "persona em config_usada");
+  assertIgual(
+    configUsada.identidade_visual_atualizado_em,
+    "2026-12-04T00:00:00Z",
+    "timestamp da identidade",
+  );
+  const campos = configUsada.campos as string[];
+  assert(campos.includes("accounts.publico_geral"), "campo de público");
+  assert(campos.includes("personas.nome"), "campo de persona");
+  assert(
+    !JSON.stringify(configUsada).includes("Donos de pequenas empresas"),
+    "config_usada não guarda valores",
+  );
+  assert(
+    !JSON.stringify(configUsada).includes("fake-gemini-key-sentinel"),
+    "config_usada não guarda a API key",
+  );
+});
+
+Deno.test("persona explícita inválida falha terminal sem chamar Gemini", async () => {
+  const { port, calls } = fakePort({ jobs: [job()] });
+  port.lerConfiguracao = () => {
+    throw new ConfiguracaoError(
+      "Persona da peça não encontrada nesta conta.",
+      true,
+    );
+  };
+  let fetches = 0;
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: async () => {
+      fetches++;
+      return Response.json({});
+    },
+    now: () => 0,
+  });
+  assertIgual(fetches, 0, "não chama Gemini sem persona válida");
+  assert(
+    calls.some((call) => call.name === "falhar_job_final"),
+    "persona inválida é falha final",
+  );
+});
+
+function respostaImagemComUso(totalInputTokens: number): typeof fetch {
+  return async () =>
+    Response.json({
+      output_image: {
+        data: btoa(String.fromCharCode(...pngBytes)),
+        mime_type: "image/png",
+      },
+      usage: { total_input_tokens: totalInputTokens },
+    });
+}
+
+Deno.test("usage real de imagem entra no custo e nos tokens de entrada", async () => {
+  const { port, calls } = fakePort({ jobs: [job("gerar_imagem")] });
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: respostaImagemComUso(1_000),
+    now: () => 0,
+  });
+  const uso = calls.find((call) => call.name === "registrar_uso")?.args;
+  assertIgual(uso?.p_tokens_entrada, 1_000, "tokens de entrada reais");
+  assertIgual(uso?.p_custo_centavos, 20, "custo real com entrada");
+});
+
+Deno.test("imagem conceito envia apoio válido e registra só o nome do campo", async () => {
+  const identity: IdentidadeGeracao = {
+    ...identidadeTeste,
+    imagem_path: "account-1/apoio.png",
+  };
+  const apoio = {
+    bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 7]),
+    mimeType: "image/png",
+  };
+  const { port, calls, apoioDownloads } = fakePort({
+    jobs: [job("gerar_imagem")],
+    identity,
+    support: apoio,
+  });
+  const bodies: Array<Record<string, unknown>> = [];
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: async (_input, init = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({
+        output_image: {
+          data: btoa(String.fromCharCode(...pngBytes)),
+          mime_type: "image/png",
+        },
+      });
+    },
+    now: () => 0,
+  });
+  assertIgual(
+    apoioDownloads.map((item) => item.path),
+    ["account-1/apoio.png"],
+    "baixa o apoio da conta",
+  );
+  assertIgual(
+    (bodies[0].input as unknown[]).length,
+    2,
+    "texto mais imagem de apoio",
+  );
+  assert(
+    !JSON.stringify(bodies[0]).includes("logo.png"),
+    "logo não é enviado",
+  );
+  const saida = calls.find((call) => call.name === "concluir_job")?.args
+    .p_saida as Record<string, unknown>;
+  const configUsada = saida.config_usada as Record<string, unknown>;
+  assert(
+    (configUsada.campos as string[]).includes("identidade_visual.imagem_path"),
+    "campo de apoio listado",
+  );
+  assert(
+    !JSON.stringify(configUsada).includes("account-1/apoio.png"),
+    "config_usada não guarda o path",
+  );
+  assertIgual(
+    JSON.stringify(configUsada.avisos),
+    "[]",
+    "apoio válido não gera aviso",
+  );
+});
+
+Deno.test("apoio de 2 MiB é aceito e 2 MiB + 1 byte é ignorado com aviso", async () => {
+  const identity: IdentidadeGeracao = {
+    ...identidadeTeste,
+    imagem_path: "account-1/apoio.png",
+  };
+  const limite = new Uint8Array(2 * 1024 * 1024);
+  limite.set([137, 80, 78, 71, 13, 10, 26, 10]);
+  const grande = new Uint8Array(2 * 1024 * 1024 + 1);
+  grande.set([137, 80, 78, 71, 13, 10, 26, 10]);
+
+  for (const [bytes, esperado] of [[limite, 2], [grande, 1]] as const) {
+    const { port, calls } = fakePort({
+      jobs: [job("gerar_imagem")],
+      identity,
+      support: { bytes, mimeType: "image/png" },
+    });
+    const bodies: Array<Record<string, unknown>> = [];
+    await processarFila(port, {
+      apiKey: "chave-falsa-de-teste",
+      fetcher: async (_input, init = {}) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return Response.json({
+          output_image: {
+            data: btoa(String.fromCharCode(...pngBytes)),
+            mime_type: "image/png",
+          },
+        });
+      },
+      now: () => 0,
+    });
+    assertIgual(
+      (bodies[0].input as unknown[]).length,
+      esperado,
+      `referências para ${bytes.length} bytes`,
+    );
+    const saida = calls.find((call) => call.name === "concluir_job")?.args
+      .p_saida as Record<string, unknown>;
+    const avisos = (saida.config_usada as Record<string, unknown>)
+      .avisos as string[];
+    if (esperado === 1) {
+      assert(
+        avisos.some((aviso) => aviso.includes("acima de 2 MiB")),
+        "aviso de tamanho",
+      );
+      assert(calls.some((call) => call.name === "concluir_job"), "não falha");
+    }
+  }
+});
+
+Deno.test("apoio ausente ou fora da conta não bloqueia e gera aviso", async () => {
+  for (
+    const [path, trecho] of [
+      ["", "não configurada"],
+      ["account-other/apoio.png", "caminho inválido"],
+    ] as const
+  ) {
+    const { port, calls, apoioDownloads } = fakePort({
+      jobs: [job("gerar_imagem")],
+      identity: { ...identidadeTeste, imagem_path: path },
+      support: { bytes: pngBytes, mimeType: "image/png" },
+    });
+    await processarFila(port, {
+      apiKey: "chave-falsa-de-teste",
+      fetcher: respostaImagem,
+      now: () => 0,
+    });
+    assertIgual(apoioDownloads.length, 0, "não baixa apoio inválido");
+    const saida = calls.find((call) => call.name === "concluir_job")?.args
+      .p_saida as Record<string, unknown>;
+    const avisos = (saida.config_usada as Record<string, unknown>)
+      .avisos as string[];
+    assert(
+      avisos.some((aviso) => aviso.includes(trecho)),
+      `aviso para ${path || "path vazio"}`,
+    );
+    assert(calls.some((call) => call.name === "concluir_job"), "não falha");
+  }
+});
+
+Deno.test("download de apoio recebe somente o tempo restante até 40 segundos", async () => {
+  const { port, apoioDownloads } = fakePort({
+    jobs: [job("gerar_imagem")],
+    identity: { ...identidadeTeste, imagem_path: "account-1/apoio.png" },
+    support: { bytes: pngBytes, mimeType: "image/png" },
+  });
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: respostaImagem,
+    startedAt: 0,
+    now: () => 39_000,
+  });
+  assertIgual(apoioDownloads[0]?.timeoutMs, 1_000, "tempo restante do apoio");
+});
+
+Deno.test("família envia arte aprovada primeiro e apoio depois", async () => {
+  const familyContext: ContextoGeracao = {
+    ...contexto,
+    job: { ...contexto.job, entrada: { modo: "familia" } },
+    visual_ref_path: "account-1/anchor/v1/ref.png",
+  };
+  const aprovada = new Uint8Array([
+    137,
+    80,
+    78,
+    71,
+    13,
+    10,
+    26,
+    10,
+    1,
+  ]);
+  const apoio = new Uint8Array([
+    137,
+    80,
+    78,
+    71,
+    13,
+    10,
+    26,
+    10,
+    2,
+  ]);
+  const { port } = fakePort({
+    jobs: [job("gerar_imagem", { entrada: { modo: "familia" } })],
+    context: familyContext,
+    ref: { bytes: aprovada, mimeType: "image/png" },
+    identity: { ...identidadeTeste, imagem_path: "account-1/apoio.png" },
+    support: { bytes: apoio, mimeType: "image/png" },
+  });
+  const bodies: Array<Record<string, unknown>> = [];
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: async (_input, init = {}) => {
+      bodies.push(JSON.parse(String(init.body)));
+      return Response.json({
+        output_image: {
+          data: btoa(String.fromCharCode(...pngBytes)),
+          mime_type: "image/png",
+        },
+      });
+    },
+    now: () => 0,
+  });
+  const input = bodies[0].input as Array<Record<string, unknown>>;
+  assertIgual(input.length, 3, "texto, arte e apoio");
+  assertIgual(input[0].type, "text", "texto primeiro");
+  const primeira = atob(input[1].data as string);
+  const segunda = atob(input[2].data as string);
+  assertIgual(primeira.charCodeAt(8), 1, "arte aprovada primeiro");
+  assertIgual(segunda.charCodeAt(8), 2, "apoio depois");
+});
+
+Deno.test("imagem mescla config_usada do texto com os campos da imagem", async () => {
+  const fonte: ConceitoDaFonte = {
+    ...conceito,
+    config_usada: {
+      campos: ["accounts.publico_geral", "identidade_visual.cor_primaria"],
+      identidade_visual_atualizado_em: "2026-01-01T00:00:00Z",
+      persona: "Gestor",
+      avisos: ["aviso do texto"],
+    },
+  };
+  const { port, calls } = fakePort({
+    jobs: [job("gerar_imagem")],
+    visualConcept: fonte,
+    identity: identidadeTeste,
+  });
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: respostaImagem,
+    now: () => 0,
+  });
+  const saida = calls.find((call) => call.name === "concluir_job")?.args
+    .p_saida as Record<string, unknown>;
+  const configUsada = saida.config_usada as Record<string, unknown>;
+  const campos = configUsada.campos as string[];
+  assert(campos.includes("accounts.publico_geral"), "campo herdado do texto");
+  assert(
+    campos.includes("identidade_visual.cor_primaria"),
+    "campo herdado e reenviado",
+  );
+  assertIgual(configUsada.persona, "Gestor", "persona herdada");
+  assertIgual(
+    configUsada.identidade_visual_atualizado_em,
+    "2026-12-04T00:00:00Z",
+    "timestamp da imagem",
+  );
+  assert(
+    (configUsada.avisos as string[]).includes("aviso do texto"),
+    "aviso herdado",
+  );
+  assert(
+    !JSON.stringify(configUsada).includes("#123456"),
+    "não guarda valor de cor",
+  );
+});
+
+Deno.test("reuso idempotente registra campos vazios e aviso", async () => {
+  const existing = "account-1/peca-1/v1/arte-job-1.png";
+  const { port, calls } = fakePort({
+    jobs: [job("gerar_imagem")],
+    version: { n: 1, asset_paths: [existing] },
+  });
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: async () => Response.json({}),
+    now: () => 0,
+  });
+  const saida = calls.find((call) => call.name === "concluir_job")?.args
+    .p_saida as Record<string, unknown>;
+  const configUsada = saida.config_usada as Record<string, unknown>;
+  assertIgual(configUsada.campos, [], "nenhum campo novo");
+  assert(
+    (configUsada.avisos as string[]).some((aviso) =>
+      aviso.includes("reaproveitada")
+    ),
+    "aviso de reaproveitamento",
+  );
 });

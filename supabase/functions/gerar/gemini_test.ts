@@ -169,7 +169,7 @@ Deno.test("imagem usa Interactions, 1K e envia referência somente quando fornec
     "chave-falsa-de-teste",
     fetcher,
     1000,
-    reference,
+    [reference],
   );
   assertIgual(payloads.length, 2, "duas chamadas simuladas");
   assert(
@@ -217,6 +217,32 @@ Deno.test("imagem usa Interactions, 1K e envia referência somente quando fornec
   );
   assertIgual(familia.bytes.length, 8, "base64 decodificado");
   assertIgual(conceito.reportedMimeType, "image/png", "mime reportado");
+});
+
+Deno.test("imagem aceita duas referências na ordem enviada e lê usage", async () => {
+  let payload: Record<string, unknown> = {};
+  const fetcher: typeof fetch = async (_input, init = {}) => {
+    payload = JSON.parse(String(init.body));
+    return Response.json({
+      output_image: { data: btoa("fake-png"), mime_type: "image/png" },
+      usage: { total_input_tokens: 321 },
+    });
+  };
+  const primeira = { bytes: new Uint8Array([1]), mimeType: "image/png" };
+  const segunda = { bytes: new Uint8Array([2]), mimeType: "image/webp" };
+  const resultado = await chamarGeminiImagem(
+    "prompt",
+    "1:1",
+    "chave-falsa-de-teste",
+    fetcher,
+    1000,
+    [primeira, segunda],
+  );
+  const input = payload.input as Array<Record<string, unknown>>;
+  assertIgual(input.length, 3, "texto e duas imagens");
+  assertIgual(input[1].mime_type, "image/png", "primeira referência");
+  assertIgual(input[2].mime_type, "image/webp", "segunda referência");
+  assertIgual(resultado.totalInputTokens, 321, "usage de entrada");
 });
 
 Deno.test("timeout interrompe fetch externo em vez de esperar indefinidamente", async () => {

@@ -1,11 +1,28 @@
+export type PersonaGeracao = {
+  id?: string;
+  nome: string;
+  descricao: string;
+};
+
+export type PromptMontado = {
+  texto: string;
+  campos: string[];
+  avisos: string[];
+};
+
 export type ContextoGeracao = {
   job: { id: string; tipo: string; entrada: Record<string, unknown> };
-  conta: { nome: string };
+  conta: {
+    nome: string;
+    publico_geral?: string;
+    tom_de_voz?: string;
+  };
   peca: {
     id: string;
     formato_id: string;
     texto_origem: string;
     exige_arte: boolean;
+    persona_id?: string | null;
   };
   formato: {
     id: string;
@@ -16,7 +33,8 @@ export type ContextoGeracao = {
     limite_chamada: number | null;
   };
   tema: string;
-  persona: { nome: string; descricao: string } | null;
+  persona: PersonaGeracao | null;
+  personas_rede?: PersonaGeracao[];
   rede: { perfil: string; ajuste: string } | null;
   identidade: {
     cor_primaria: string;
@@ -25,6 +43,8 @@ export type ContextoGeracao = {
     fonte_texto: string;
     regras: string;
     logo_path: string;
+    imagem_path?: string;
+    atualizado_em?: string | null;
   } | null;
   comentario: string | null;
   versao_anterior: {
@@ -48,6 +68,11 @@ export type ModoImagem = "conceito" | "familia";
 export const SCHEMA_TEXTO: Record<string, unknown> = {
   type: "object",
   properties: {
+    persona: {
+      type: "string",
+      description:
+        "Nome exato da persona usada; string vazia quando não há persona cadastrada.",
+    },
     chamada: { type: "string", description: "Chamada principal da peça." },
     legenda: {
       type: "string",
@@ -91,6 +116,7 @@ export const SCHEMA_TEXTO: Record<string, unknown> = {
     },
   },
   required: [
+    "persona",
     "chamada",
     "legenda",
     "texto_alternativo",
@@ -104,6 +130,38 @@ function linha(label: string, value: string | null | undefined) {
   return `${label}: ${value?.trim() || "não informado"}`;
 }
 
+const HEX_COR = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
+const DESCRICAO_COR = /^[\p{L} -]+$/u;
+
+function adicionarCampo(
+  campos: string[],
+  nome: string,
+  valor: string | null | undefined,
+) {
+  if (valor?.trim()) campos.push(nome);
+}
+
+function promptCor(
+  nomeCampo: "cor_primaria" | "cor_secundaria",
+  rotulo: string,
+  valor: string | null | undefined,
+  campos: string[],
+  avisos: string[],
+) {
+  const cor = valor?.normalize("NFC").trim() ?? "";
+  if (!cor) return linha(rotulo, null);
+  if (HEX_COR.test(cor)) {
+    campos.push(`identidade_visual.${nomeCampo}`);
+    return `${rotulo}: ${cor}`;
+  }
+  if (Array.from(cor).length <= 40 && DESCRICAO_COR.test(cor)) {
+    campos.push(`identidade_visual.${nomeCampo}`);
+    return `${rotulo} (descrição curta): ${cor}`;
+  }
+  avisos.push(`${nomeCampo} omitida: valor fora do formato permitido`);
+  return `${rotulo}: não informada`;
+}
+
 function textoVersaoAnterior(contexto: ContextoGeracao) {
   const anterior = contexto.versao_anterior;
   if (!anterior) return "Não há versão anterior.";
@@ -115,28 +173,69 @@ function textoVersaoAnterior(contexto: ContextoGeracao) {
   ].join("\n");
 }
 
-export function montarPromptTexto(contexto: ContextoGeracao): string {
+export function montarPromptTexto(
+  contexto: ContextoGeracao,
+): PromptMontado {
   const ajuste = contexto.job.entrada.modo === "ajuste";
   const formato = contexto.formato;
   const identidade = contexto.identidade;
   const redes = contexto.rede;
-  return [
+  const campos: string[] = [];
+  const avisos: string[] = [];
+  const personas = contexto.personas_rede ?? [];
+  const personaFixa = contexto.peca.persona_id ? contexto.persona : null;
+  const escolhaPersona = personaFixa
+    ? [
+      `Persona da peça: ${personaFixa.nome}. ${personaFixa.descricao}`,
+      `Use essa persona e retorne o nome exato no campo persona: ${personaFixa.nome}.`,
+    ]
+    : personas.length === 1
+    ? [
+      `Persona disponível para esta rede: ${personas[0].nome}. ${
+        personas[0].descricao
+      }`,
+      `Use essa persona e retorne o nome exato no campo persona: ${
+        personas[0].nome
+      }.`,
+    ]
+    : personas.length > 1
+    ? [
+      "Personas disponíveis para esta rede:",
+      ...personas.map((persona) => `- ${persona.nome}: ${persona.descricao}`),
+      "Escolha a persona mais adequada ao tema e retorne o nome exato no campo persona.",
+    ]
+    : [
+      "Sem persona cadastrada para esta rede; use somente o público geral e o tom de voz.",
+      "Retorne uma string vazia no campo persona.",
+    ];
+  if (personaFixa || personas.length) {
+    adicionarCampo(
+      campos,
+      "personas.nome",
+      personaFixa?.nome ?? personas.map((p) => p.nome).join(", "),
+    );
+    adicionarCampo(
+      campos,
+      "personas.descricao",
+      personaFixa?.descricao ?? personas.map((p) => p.descricao).join("\n"),
+    );
+  }
+
+  const texto = [
     "Você escreve conteúdo de marketing em PT-BR simples para uma equipe que revisa cada peça.",
     "Use fatos fornecidos pelo usuário, não invente fatos, números ou fontes externas.",
     "Sem pesquisa externa disponível: crie uma ideia própria e inclua essa informação na checagem.",
     "Não use travessão nem meia-risca.",
     "Retorne somente o JSON solicitado pelo schema, sem Markdown ou texto fora do JSON.",
+    "O público e o tom gerais são a base. Quando houver conflito, o ajuste da rede tem prioridade.",
     "",
     linha("Conta", contexto.conta.nome),
+    linha("Público geral", contexto.conta.publico_geral),
+    linha("Tom de voz geral", contexto.conta.tom_de_voz),
     linha("Tema", contexto.tema),
-    linha(
-      "Persona",
-      contexto.persona
-        ? `${contexto.persona.nome}. ${contexto.persona.descricao}`
-        : null,
-    ),
+    ...escolhaPersona,
     linha("Perfil da rede", redes?.perfil),
-    linha("Tom e público desta rede", redes?.ajuste),
+    linha("Ajuste desta rede", redes?.ajuste),
     linha("Nome da rede", formato.canal),
     linha("Formato", formato.formato),
     linha("Proporção", formato.proporcao),
@@ -152,35 +251,105 @@ export function montarPromptTexto(contexto: ContextoGeracao): string {
         ? null
         : `${formato.limite_legenda} caracteres`,
     ),
-    linha("Cor primária", identidade?.cor_primaria),
-    linha("Cor secundária", identidade?.cor_secundaria),
+    promptCor(
+      "cor_primaria",
+      "Cor primária",
+      identidade?.cor_primaria,
+      campos,
+      avisos,
+    ),
+    promptCor(
+      "cor_secundaria",
+      "Cor secundária",
+      identidade?.cor_secundaria,
+      campos,
+      avisos,
+    ),
     linha("Fonte do título", identidade?.fonte_titulo),
     linha("Fonte do texto", identidade?.fonte_texto),
     linha("Regras de marca e design", identidade?.regras),
     ajuste ? linha("Comentário do ajuste", contexto.comentario) : "",
     ajuste ? `Versão anterior:\n${textoVersaoAnterior(contexto)}` : "",
     "",
-    "A checagem deve avaliar: limites de caracteres, PT-BR simples e sem travessão, ausência de fatos externos sem fonte, e coerência com a persona e o tom.",
+    "A checagem deve avaliar separadamente: limites de caracteres, PT-BR simples e sem travessão, ausência de fatos externos sem fonte, respeito às regras de marca, aderência ao público e tom gerais, aderência ao ajuste da rede e uso da persona apropriada.",
+    "Se regras de marca estiver vazio, inclua checagem com item Regras da marca, ok true e detalhe sem regras cadastradas. Se não houver persona, inclua checagem com item Persona adequada, ok true e detalhe sem persona cadastrada.",
     "visual_conceito descreve cena, clima e cores da marca em palavras. Não inclua texto para ser escrito na imagem.",
   ].filter(Boolean).join("\n");
+  if (contexto.conta.publico_geral?.trim()) {
+    campos.push("accounts.publico_geral");
+  }
+  if (contexto.conta.tom_de_voz?.trim()) campos.push("accounts.tom_de_voz");
+  if (redes?.perfil.trim()) campos.push("account_redes.perfil");
+  if (redes?.ajuste.trim()) campos.push("account_redes.ajuste");
+  if (identidade?.fonte_titulo.trim()) {
+    campos.push("identidade_visual.fonte_titulo");
+  }
+  if (identidade?.fonte_texto.trim()) {
+    campos.push("identidade_visual.fonte_texto");
+  }
+  if (identidade?.regras.trim()) campos.push("identidade_visual.regras");
+  return { texto, campos: [...new Set(campos)], avisos };
 }
 
 export function montarPromptImagem(
   contexto: ContextoGeracao,
   conceito: ConceitoVisual,
   modo: ModoImagem,
-): string {
+  imagemApoioIncluida = false,
+): PromptMontado {
   const identidade = contexto.identidade;
+  const campos: string[] = [];
+  const avisos: string[] = [];
   const partes = [
     modo === "familia"
-      ? "Use a imagem de referência enviada."
+      ? imagemApoioIncluida
+        ? "Use a primeira imagem como referência aprovada da peça."
+        : "Use a imagem como referência aprovada da peça."
+      : imagemApoioIncluida
+      ? "Gere um visual conceito a partir do texto e da imagem de apoio."
       : "Gere um visual conceito somente a partir deste texto.",
     `Conceito visual: cena ${conceito.cena}; clima ${conceito.clima}; cores da marca ${conceito.cores_da_marca}.`,
-    linha("Cor primária da marca", identidade?.cor_primaria),
-    linha("Cor secundária da marca", identidade?.cor_secundaria),
+    promptCor(
+      "cor_primaria",
+      "Cor primária da marca",
+      identidade?.cor_primaria,
+      campos,
+      avisos,
+    ),
+    promptCor(
+      "cor_secundaria",
+      "Cor secundária da marca",
+      identidade?.cor_secundaria,
+      campos,
+      avisos,
+    ),
     linha("Regras de marca e design", identidade?.regras),
+    linha(
+      "Fonte do título (clima tipográfico, não renderizar)",
+      identidade?.fonte_titulo,
+    ),
+    linha(
+      "Fonte do texto (clima tipográfico, não renderizar)",
+      identidade?.fonte_texto,
+    ),
     `Proporção de saída: ${contexto.formato.proporcao ?? "não definida"}.`,
   ];
+  if (identidade?.regras.trim()) campos.push("identidade_visual.regras");
+  if (identidade?.fonte_titulo.trim()) {
+    campos.push("identidade_visual.fonte_titulo");
+  }
+  if (identidade?.fonte_texto.trim()) {
+    campos.push("identidade_visual.fonte_texto");
+  }
+  if (imagemApoioIncluida) {
+    campos.push("identidade_visual.imagem_path");
+    partes.push(
+      "Use esta imagem como referência de estilo e assunto da marca.",
+    );
+  }
+  if (modo === "familia") {
+    campos.push("lotes.visual_ref_path");
+  }
   if (modo === "familia") {
     partes.push(
       "Mantenha a mesma cena, estilo, paleta e assunto da imagem de referência.",
@@ -197,5 +366,5 @@ export function montarPromptImagem(
   partes.push(
     "Gere sem nenhum texto, letra, logotipo ou marca d'água na imagem.",
   );
-  return partes.join("\n");
+  return { texto: partes.join("\n"), campos: [...new Set(campos)], avisos };
 }

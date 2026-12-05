@@ -6,6 +6,7 @@ export type ConceitoVisual = {
   cores_da_marca: string;
 };
 export type TextoGerado = {
+  persona: string | null;
   chamada: string;
   legenda: string;
   texto_alternativo: string;
@@ -16,6 +17,9 @@ export type TextoGerado = {
 export type LimitesTexto = {
   limite_chamada: number | null;
   limite_legenda: number | null;
+  persona_fixa?: string | null;
+  personas_disponiveis?: Array<{ nome: string; descricao: string }>;
+  regras_cadastradas?: boolean;
 };
 
 export function limparTravessoes(texto: string): string {
@@ -76,6 +80,24 @@ export function parsearTexto(json: string, limites: LimitesTexto): TextoGerado {
       detalhe: texto(item.detalhe, `checagem[${index}].detalhe`),
     };
   });
+  const configuracaoInformada = limites.persona_fixa !== undefined ||
+    limites.personas_disponiveis !== undefined ||
+    limites.regras_cadastradas !== undefined;
+  const personaResposta = texto(raw.persona, "persona").trim();
+  const temContextoPersona = limites.persona_fixa !== undefined ||
+    limites.personas_disponiveis !== undefined;
+  const personasDisponiveis = limites.persona_fixa
+    ? [limites.persona_fixa]
+    : (limites.personas_disponiveis ?? []).map((persona) => persona.nome);
+  if (
+    temContextoPersona &&
+    (personasDisponiveis.length === 0
+      ? personaResposta !== ""
+      : !personasDisponiveis.includes(personaResposta))
+  ) {
+    throw new Error("Persona retornada não corresponde às opções disponíveis.");
+  }
+  const persona = personaResposta || null;
 
   const chamada = limitar(
     texto(raw.chamada, "chamada"),
@@ -95,8 +117,47 @@ export function parsearTexto(json: string, limites: LimitesTexto): TextoGerado {
     ok: true,
     detalhe: "Não foi usada pesquisa externa.",
   };
+  const checksConfiguracao = configuracaoInformada
+    ? [
+      {
+        item: "Regras da marca",
+        configurada: limites.regras_cadastradas !== false,
+        semConfig: "sem regras cadastradas",
+      },
+      {
+        item: "Público e tom gerais",
+        configurada: true,
+        semConfig: "",
+      },
+      {
+        item: "Ajuste da rede",
+        configurada: true,
+        semConfig: "",
+      },
+      {
+        item: "Persona adequada",
+        configurada: personasDisponiveis.length > 0,
+        semConfig: "sem persona cadastrada",
+      },
+    ]
+    : [];
+  const checked = checksConfiguracao.map((required) => {
+    if (!required.configurada) {
+      return {
+        item: required.item,
+        ok: true,
+        detalhe: required.semConfig,
+      };
+    }
+    return checagem.find((item) => item.item === required.item) ?? {
+      item: required.item,
+      ok: false,
+      detalhe: "Não foi possível confirmar automaticamente.",
+    };
+  });
 
   return {
+    persona,
     chamada,
     legenda,
     texto_alternativo: texto(raw.texto_alternativo, "texto_alternativo"),
@@ -111,8 +172,10 @@ export function parsearTexto(json: string, limites: LimitesTexto): TextoGerado {
     },
     checagem: [
       ...checagem.filter((item) =>
-        item.item !== limiteCheck.item && item.item !== sourceCheck.item
+        item.item !== limiteCheck.item && item.item !== sourceCheck.item &&
+        !checksConfiguracao.some((check) => check.item === item.item)
       ),
+      ...checked,
       limiteCheck,
       sourceCheck,
     ],

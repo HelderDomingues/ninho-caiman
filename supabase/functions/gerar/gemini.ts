@@ -24,6 +24,7 @@ export type GeminiTexto = { texto: string; usage: GeminiUsage | null };
 export type GeminiImagem = {
   bytes: Uint8Array;
   reportedMimeType: string | null;
+  totalInputTokens: number | null;
 };
 
 export class GeminiError extends Error {
@@ -32,6 +33,7 @@ export class GeminiError extends Error {
     readonly status: number | null,
     readonly usage: GeminiUsage | null = null,
     readonly imageReturned = false,
+    readonly totalInputTokens: number | null = null,
   ) {
     super(mensagemSegura(categoria, status));
     this.name = "GeminiError";
@@ -139,6 +141,15 @@ function metadadosUso(value: unknown): GeminiUsage | null {
   };
 }
 
+function tokensEntradaImagem(value: unknown): number | null {
+  if (!objeto(value) || !objeto(value.usage)) return null;
+  const tokens = value.usage.total_input_tokens;
+  return typeof tokens === "number" && Number.isSafeInteger(tokens) &&
+      tokens >= 0
+    ? tokens
+    : null;
+}
+
 function bloqueado(value: unknown): boolean {
   if (!objeto(value)) return false;
   const promptFeedback = value.promptFeedback;
@@ -223,10 +234,10 @@ export async function chamarGeminiImagem(
   apiKey: string,
   fetcher: typeof fetch = fetch,
   timeoutMs = MAX_GEMINI_TIMEOUT_MS,
-  reference?: { bytes: Uint8Array; mimeType: string },
+  references: Array<{ bytes: Uint8Array; mimeType: string }> = [],
 ): Promise<GeminiImagem> {
   const input: Record<string, unknown>[] = [{ type: "text", text: prompt }];
-  if (reference) {
+  for (const reference of references.slice(0, 2)) {
     input.push({
       type: "image",
       mime_type: reference.mimeType,
@@ -253,25 +264,33 @@ export async function chamarGeminiImagem(
   );
 
   if (!objeto(response)) throw new GeminiError("invalid", 200);
+  const totalInputTokens = tokensEntradaImagem(response);
   const output = objeto(response.output_image) ? response.output_image : null;
   const imageReturned = !!output && typeof output.data === "string" &&
     output.data.length > 0;
   if (bloqueado(response)) {
-    throw new GeminiError("blocked", 200, null, imageReturned);
+    throw new GeminiError(
+      "blocked",
+      200,
+      null,
+      imageReturned,
+      totalInputTokens,
+    );
   }
   if (!output || typeof output.data !== "string" || !output.data) {
-    throw new GeminiError("invalid", 200);
+    throw new GeminiError("invalid", 200, null, false, totalInputTokens);
   }
   let bytes: Uint8Array;
   try {
     bytes = bytesFromBase64(output.data);
   } catch {
-    throw new GeminiError("invalid", 200, null, true);
+    throw new GeminiError("invalid", 200, null, true, totalInputTokens);
   }
   return {
     bytes,
     reportedMimeType: typeof output.mime_type === "string"
       ? output.mime_type
       : null,
+    totalInputTokens,
   };
 }
