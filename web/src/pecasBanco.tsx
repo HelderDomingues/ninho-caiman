@@ -76,7 +76,7 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
   const loc = useLocation();
   const [aba, setAba] = useState(((loc.state as any)?.aba || 'todas'));
   const [visao, setVisao] = useState('lista');
-  const [sel, setSel] = useState<string | null>(null);
+  const [sel, setSel] = useState<string | null>(((loc.state as any)?.pecaId as string) || null);
   const [carregando, setCarregando] = useState(true);
   const [erro, setErro] = useState('');
   const [versao, setVersao] = useState(0);

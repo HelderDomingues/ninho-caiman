@@ -1,8 +1,16 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { supabase } from './supabase';
 import { carregarPeca } from './dados';
 import type { Formato } from './dados';
-import { Caption, FileButton } from './ui';
+import { iniciarGeracao, MSG_SEM_SERVIDOR } from './gerarFuncao';
+import {
+  aprovarConceito, aprovarVisual, erroDeTeto, errosFinais, mensagemSeguraErro,
+  outroConceito, podeMostrarPortao, podeMostrarVisual, precisaContinuar, recusarConceito, repetirEtapa,
+} from './progressoLote';
+import type { DepsAcao } from './progressoLote';
+import { EtapasLote, useProgressoLote } from './progressoLotePainel';
+import { MSG_INICIO_FALHOU } from './novotemaFluxo';
+import { Callout, Caption, FileButton } from './ui';
 
 const ROT: Record<string, string> = { criada: 'Em revisão', em_revisao: 'Em revisão', aprovada: 'Aguardando publicação', publicada: 'Publicada', recusada: 'Recusada' };
 const VROT: Record<string, string> = { aguardando: 'Em revisão', aprovada: 'Aprovada', recusada: 'Recusada', substituida: 'Substituída' };
@@ -22,15 +30,52 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
   const [acao, setAcao] = useState('');
   const [texto, setTexto] = useState('');
   const [enviando, setEnviando] = useState(false);
+  const [podeAprovarConta, setPodeAprovarConta] = useState(false);
+  const [mostrarRecusa, setMostrarRecusa] = useState(false);
+  const [motivoConceito, setMotivoConceito] = useState('');
+  const [mostrarOutro, setMostrarOutro] = useState(false);
+  const [comentarioVisual, setComentarioVisual] = useState('');
 
-  const carregar = async () => {
-    setCarregando(true); setErro('');
+  const carregar = useCallback(async (silencioso = false) => {
+    if (!silencioso) setCarregando(true);
+    setErro('');
     try { setD(await carregarPeca(pecaId)); }
     catch (e: any) { setErro(erroPt(e?.message)); }
-    setCarregando(false);
-  };
-  useEffect(() => { carregar(); }, [pecaId]);
+    if (!silencioso) setCarregando(false);
+  }, [pecaId]);
+
+  useEffect(() => { carregar(); }, [carregar]);
   useEffect(() => { if (d?.peca?.peca_versoes?.length && n === null) setN(d.peca.peca_versoes[0].n); }, [d, n]);
+
+  const loteId = d?.peca?.lote_id || null;
+  const { progresso, erro: erroProg, erroInicio, acabou, invocando, atualizar } = useProgressoLote(
+    loteId, pecaId, () => { carregar(true); onChange(); },
+  );
+
+  const vs = d?.peca?.peca_versoes || [];
+  const vSel = vs.find((x: any) => x.n === n) || vs[0];
+  const asset = vSel?.asset_paths?.[0] as string | undefined;
+  const [imgUrl, setImgUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let vivo = true;
+    setImgUrl(null);
+    if (!supabase || !asset) return;
+    supabase.storage.from('pecas').createSignedUrl(asset, 60).then(({ data }) => {
+      if (vivo) setImgUrl(data?.signedUrl || null);
+    });
+    return () => { vivo = false; };
+  }, [asset]);
+
+  useEffect(() => {
+    const conta = d?.peca?.account_id;
+    if (!supabase || !conta) return;
+    let vivo = true;
+    supabase.rpc('can_approve', { acc: conta }).then(({ data, error }) => {
+      if (vivo) setPodeAprovarConta(!error && data === true);
+    });
+    return () => { vivo = false; };
+  }, [d?.peca?.account_id]);
 
   const agir = async (rpc: string, params: any) => {
     if (!supabase) return;
@@ -41,16 +86,30 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
     setEnviando(false);
   };
 
+  const executarLote = async (fn: (deps: DepsAcao) => Promise<{ ok: boolean; erro?: string }>) => {
+    if (!supabase) return;
+    setEnviando(true); setErro('');
+    const deps: DepsAcao = { rpc: (nome, params) => supabase!.rpc(nome, params) as any, invocar: iniciarGeracao };
+    const r = await fn(deps);
+    if (!r.ok) setErro(r.erro || 'Não foi possível concluir a ação.');
+    else { setMostrarRecusa(false); setMostrarOutro(false); setMotivoConceito(''); setComentarioVisual(''); await carregar(true); onChange(); atualizar(); }
+    setEnviando(false);
+  };
+
   if (carregando) return <div className="hx-page"><p className="hx-muted">Carregando peça...</p></div>;
   if (erro && !d) return <div className="hx-page"><div className="hx-card"><p role="alert">{erro}</p><FileButton variant="secondary" compact onClick={onVoltar}>Voltar</FileButton></div></div>;
   if (!d) return <div className="hx-page"><div className="hx-card"><p>Peça não encontrada.</p><FileButton variant="secondary" compact onClick={onVoltar}>Voltar</FileButton></div></div>;
 
   const p = d.peca;
-  const vs = p.peca_versoes || [];
-  const v = vs.find((x: any) => x.n === n) || vs[0];
+  const v = vSel;
   const ultima = vs[0];
   const f = d.formato || { canal: 'Canal', formato: p.formato_id };
   const podeAprovar = p.estado === 'em_revisao' && v?.n === ultima?.n && v?.status === 'aguardando';
+  const eAncora = !!progresso && progresso.lote.peca_ancora_id === p.id;
+  const portao = !!progresso && podeMostrarPortao(progresso, p.id, ultima?.chamada);
+  const visual = !!progresso && podeMostrarVisual(progresso, p.id, !!ultima?.asset_paths?.[0]);
+  const falhas = progresso ? errosFinais(progresso) : [];
+  const restantes = progresso ? Math.max(0, 3 - progresso.lote.tentativas_visual) : 0;
   const baixar = async () => {
     if (!supabase || !v?.asset_paths?.[0]) return;
     const { data } = await supabase.storage.from('pecas').createSignedUrl(v.asset_paths[0], 60);
@@ -68,9 +127,86 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
         className={'hx-tab' + (v?.id === x.id ? ' is-on' : '')} onClick={() => setN(x.n)}>v{x.n}, {VROT[x.status] || x.status}</button>)}
     </div>}
     {erro && <p role="alert" className="hx-auth-erro">{erro}</p>}
-    <div className="hx-artwrap hx-k-imagem"><div className="hx-art"><span className="hx-art-text">{v?.chamada || 'Arte simulada'}</span><span className="hx-art-bar" /></div></div>
-    <Caption>Arte simulada nesta etapa. Nenhuma imagem foi gerada.</Caption>
+    <div className="hx-artwrap hx-k-imagem">
+      {imgUrl
+        ? <div className="hx-art hx-art-foto"><img src={imgUrl} alt="" /><span className="hx-art-text">{v?.chamada}</span></div>
+        : <div className="hx-art"><span className="hx-art-text">{v?.chamada || 'Arte simulada'}</span><span className="hx-art-bar" /></div>}
+    </div>
+    <Caption>{imgUrl
+      ? 'A imagem não tem texto nem logo. A chamada entra por cima. O logo entra no P5.'
+      : 'Arte simulada nesta etapa. Nenhuma imagem foi gerada.'}</Caption>
     <div className="hx-card"><strong>Legenda</strong><p>{v?.legenda || 'Sem legenda.'}</p></div>
+
+    {eAncora && progresso && <EtapasLote progresso={progresso} />}
+    {invocando && <Caption>Processando a fila de geração...</Caption>}
+
+    {erroProg && <p role="alert" className="hx-auth-erro">{erroProg}</p>}
+
+    {eAncora && progresso && precisaContinuar(progresso) && (erroInicio || acabou) && <div className="hx-card">
+      <Callout title="Geração" tone="note">
+        {erroInicio
+          ? (erroInicio === MSG_SEM_SERVIDOR ? `${MSG_SEM_SERVIDOR} ${MSG_INICIO_FALHOU}` : erroInicio)
+          : 'O acompanhamento pausou. Toque em Iniciar geração para continuar.'}
+      </Callout>
+      <div className="hx-opts">
+        <FileButton variant="secondary" compact onClick={atualizar}>Iniciar geração</FileButton>
+      </div>
+    </div>}
+
+    {portao && <div className="hx-card">
+      <strong>Aprovar o conceito</strong>
+      <p><b>Chamada:</b> {ultima.chamada}</p>
+      <p><b>Legenda:</b> {ultima.legenda || 'Sem legenda.'}</p>
+      <p><b>Texto alternativo:</b> {ultima.texto_alternativo || 'Sem texto alternativo.'}</p>
+      <Caption>Você aprova o texto e o conceito. A imagem vem em seguida.</Caption>
+      {podeAprovarConta
+        ? <div className="hx-opts">
+          <FileButton variant="primary" disabled={enviando}
+            onClick={() => executarLote(deps => aprovarConceito(progresso!.lote.id, deps))}>Aprovar conceito</FileButton>
+          <FileButton variant="secondary" selected={mostrarRecusa} onClick={() => setMostrarRecusa(v => !v)}>Recusar conceito</FileButton>
+        </div>
+        : <Caption>Aguardando aprovação de quem tem permissão.</Caption>}
+      {mostrarRecusa && <div className="hx-card">
+        <label className="hx-area"><span>Motivo da recusa (obrigatório)</span>
+          <textarea className="file-field" rows={3} value={motivoConceito} onChange={(e) => setMotivoConceito(e.target.value)} /></label>
+        <div className="hx-opts">
+          <FileButton variant="primary" disabled={!motivoConceito.trim() || enviando}
+            onClick={() => executarLote(deps => recusarConceito(progresso!.lote.id, motivoConceito, deps))}>Confirmar recusa</FileButton>
+          <FileButton variant="ghost" onClick={() => { setMostrarRecusa(false); setMotivoConceito(''); }}>Cancelar</FileButton>
+        </div>
+      </div>}
+    </div>}
+
+    {visual && <div className="hx-card">
+      <strong>Aprovar o visual</strong>
+      <Caption>Restam {restantes} de 3 imagens-conceito.</Caption>
+      {podeAprovarConta
+        ? <div className="hx-opts">
+          <FileButton variant="primary" disabled={enviando}
+            onClick={() => executarLote(deps => aprovarVisual(progresso!.lote.id, deps))}>Aprovar visual</FileButton>
+          <FileButton variant="secondary" selected={mostrarOutro} onClick={() => setMostrarOutro(v => !v)}>Outro conceito visual</FileButton>
+        </div>
+        : <Caption>Aguardando aprovação de quem tem permissão.</Caption>}
+      {mostrarOutro && <div className="hx-card">
+        <label className="hx-area"><span>Comentário do novo conceito (opcional)</span>
+          <textarea className="file-field" rows={3} value={comentarioVisual} onChange={(e) => setComentarioVisual(e.target.value)} /></label>
+        <div className="hx-opts">
+          <FileButton variant="primary" disabled={restantes === 0 || enviando}
+            onClick={() => executarLote(deps => outroConceito(progresso!.lote.id, comentarioVisual, deps))}>Pedir outro conceito</FileButton>
+          <FileButton variant="ghost" onClick={() => { setMostrarOutro(false); setComentarioVisual(''); }}>Cancelar</FileButton>
+        </div>
+      </div>}
+    </div>}
+
+    {falhas.map(j => <div className="hx-card" key={j.id}>
+      <Callout title="Esta etapa falhou." tone="warning">
+        {erroDeTeto(j.erro) ? 'O teto de gasto deste tema ou do dia foi atingido.' : mensagemSeguraErro(j.erro)}
+      </Callout>
+      {!erroDeTeto(j.erro) && j.peca_id && <div className="hx-opts">
+        <FileButton variant="secondary" compact disabled={enviando}
+          onClick={() => executarLote(deps => repetirEtapa(j.peca_id!, deps))}>Tentar de novo</FileButton>
+      </div>}
+    </div>)}
 
     <div className="hx-card"><strong>Histórico de versões</strong>
       <ul className="hx-hist">{vs.map((x: any) => <li key={x.id}>v{x.n}: {VROT[x.status] || x.status}, por {x.autor}
@@ -112,8 +248,3 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
     </div>
   </div>;
 }
-
-
-
-
-
