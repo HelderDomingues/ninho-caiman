@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from './supabase';
 import { carregarPeca } from './dados';
 import type { Formato } from './dados';
@@ -11,6 +11,8 @@ import type { DepsAcao } from './progressoLote';
 import { EtapasLote, useProgressoLote } from './progressoLotePainel';
 import { MSG_INICIO_FALHOU } from './novotemaFluxo';
 import { Callout, Caption, FileButton } from './ui';
+import { baixarCanvasJpeg, carregarBitmap, carregarFonteArmazenada, renderArte } from './arte/renderArte';
+import { tamanhoDoFormato } from './arte/tamanhos';
 
 const ROT: Record<string, string> = { criada: 'Em revisão', em_revisao: 'Em revisão', aprovada: 'Aguardando publicação', publicada: 'Publicada', recusada: 'Recusada' };
 const VROT: Record<string, string> = { aguardando: 'Em revisão', aprovada: 'Aprovada', recusada: 'Recusada', substituida: 'Substituída' };
@@ -35,6 +37,11 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
   const [motivoConceito, setMotivoConceito] = useState('');
   const [mostrarOutro, setMostrarOutro] = useState(false);
   const [comentarioVisual, setComentarioVisual] = useState('');
+  const [foto, setFoto] = useState<ImageBitmap | null>(null);
+  const [identidade, setIdentidade] = useState<any>({});
+  const [renderAvisos, setRenderAvisos] = useState<string[]>([]);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [exportando, setExportando] = useState(false);
 
   const carregar = useCallback(async (silencioso = false) => {
     if (!silencioso) setCarregando(true);
@@ -55,17 +62,46 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
   const vs = d?.peca?.peca_versoes || [];
   const vSel = vs.find((x: any) => x.n === n) || vs[0];
   const asset = vSel?.asset_paths?.[0] as string | undefined;
-  const [imgUrl, setImgUrl] = useState<string | null>(null);
-
   useEffect(() => {
     let vivo = true;
-    setImgUrl(null);
-    if (!supabase || !asset) return;
-    supabase.storage.from('pecas').createSignedUrl(asset, 60).then(({ data }) => {
-      if (vivo) setImgUrl(data?.signedUrl || null);
-    });
+    setFoto(null); setIdentidade({}); setRenderAvisos([]);
+    if (!supabase || !asset || !d?.peca?.account_id) return () => { vivo = false; };
+    (async () => {
+      const [arquivo, idv] = await Promise.all([
+        supabase!.storage.from('pecas').download(asset),
+        supabase!.from('identidade_visual').select('*').eq('account_id', d.peca.account_id).maybeSingle(),
+      ]);
+      if (!vivo) return;
+      if (!arquivo.error && arquivo.data) setFoto(await carregarBitmap(arquivo.data));
+      if (!idv.error && idv.data) setIdentidade(idv.data);
+    })().catch(() => { if (vivo) setRenderAvisos(['Não foi possível carregar a imagem para a prévia.']); });
     return () => { vivo = false; };
-  }, [asset]);
+  }, [asset, d?.peca?.account_id]);
+
+  const dimensoes = foto ? tamanhoDoFormato(d?.peca?.formato_id, d?.formato?.proporcao, foto.width, foto.height) : null;
+  const nomeFonte = identidade.fonte_titulo || 'sans-serif';
+  useEffect(() => {
+    if (!foto || !canvasRef.current) return;
+    let vivo = true;
+    (async () => {
+      const avisos: string[] = [];
+      if (identidade.fonte_arquivo_path) {
+        try { await carregarFonteArmazenada(supabase!.storage, identidade.fonte_arquivo_path, nomeFonte); }
+        catch { avisos.push('Não foi possível carregar a fonte enviada. Foi usada a fonte de título cadastrada.'); }
+      }
+      if (!vivo || !canvasRef.current || !dimensoes) return;
+      const resultado = await renderArte({ imagem: foto, chamada: vSel?.chamada || '', w: dimensoes.w, h: dimensoes.h, identidade, fonteTitulo: nomeFonte }, {
+        canvas: () => canvasRef.current!,
+        carregarLogo: async (path) => {
+          const { data, error } = await supabase!.storage.from('marca').download(path);
+          if (error || !data) throw new Error('Falha ao baixar logo');
+          return carregarBitmap(data);
+        },
+      });
+      if (vivo) setRenderAvisos([...avisos, ...resultado.avisos]);
+    })().catch(() => { if (vivo) setRenderAvisos(['Não foi possível compor a prévia da peça.']); });
+    return () => { vivo = false; };
+  }, [foto, dimensoes?.w, dimensoes?.h, vSel?.chamada, identidade, nomeFonte]);
 
   useEffect(() => {
     const conta = d?.peca?.account_id;
@@ -116,6 +152,27 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
     if (data?.signedUrl) window.open(data.signedUrl, '_blank');
   };
 
+  const exportar = async () => {
+    if (!foto || !dimensoes || !supabase) return;
+    setExportando(true); setErro('');
+    try {
+      const avisosFonte: string[] = [];
+      if (identidade.fonte_arquivo_path) {
+        try { await carregarFonteArmazenada(supabase.storage, identidade.fonte_arquivo_path, nomeFonte); }
+        catch { avisosFonte.push('Não foi possível carregar a fonte enviada. Foi usada a fonte de título cadastrada.'); }
+      }
+      const resultado = await renderArte({ imagem: foto, chamada: v?.chamada || '', w: dimensoes.w, h: dimensoes.h, identidade, fonteTitulo: nomeFonte }, {
+        carregarLogo: async (path) => { const { data, error } = await supabase!.storage.from('marca').download(path); if (error || !data) throw error || new Error('Logo indisponível'); return carregarBitmap(data); },
+      });
+      const blob = await baixarCanvasJpeg(resultado.canvas);
+      const url = URL.createObjectURL(blob); const a = document.createElement('a');
+      const safe = (x: string) => x.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+      a.href = url; a.download = `ninho-${safe(f.canal)}-${safe(f.formato)}-v${v?.n || 1}-${dimensoes.w}x${dimensoes.h}.jpg`; a.click(); URL.revokeObjectURL(url);
+      setRenderAvisos([...avisosFonte, ...resultado.avisos, ...(dimensoes.definido ? [] : ['Tamanho do canal ainda não definido para este formato. Exportado no tamanho original da imagem.'])]);
+    } catch (e: any) { setErro(e?.message || 'Não foi possível exportar a peça.'); }
+    setExportando(false);
+  };
+
   return <div className="hx-page hx-detail">
     <FileButton variant="ghost" compact onClick={onVoltar}>{textoVoltar || '← Voltar ao lote'}</FileButton>
     <header className="hx-detail-h">
@@ -128,13 +185,15 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
     </div>}
     {erro && <p role="alert" className="hx-auth-erro">{erro}</p>}
     <div className="hx-artwrap hx-k-imagem">
-      {imgUrl
-        ? <div className="hx-art hx-art-foto"><img src={imgUrl} alt="" /><span className="hx-art-text">{v?.chamada}</span></div>
+      {foto && dimensoes
+        ? <canvas ref={canvasRef} className="hx-art hx-art-renderizada" width={dimensoes.w} height={dimensoes.h} aria-label={`Prévia: ${v?.chamada || ''}`} />
         : <div className="hx-art"><span className="hx-art-text">{v?.chamada || 'Arte simulada'}</span><span className="hx-art-bar" /></div>}
     </div>
-    <Caption>{imgUrl
-      ? 'A imagem não tem texto nem logo. A chamada entra por cima. O logo entra no P5.'
+    {renderAvisos.map((a, i) => <p role="alert" className="hx-auth-erro" key={`${a}-${i}`}>{a}</p>)}
+    <Caption>{foto
+      ? 'A chamada e o logo são aplicados por cima da imagem ao exportar.'
       : 'Arte simulada nesta etapa. Nenhuma imagem foi gerada.'}</Caption>
+    {foto && !dimensoes?.definido && <Caption>Tamanho do canal ainda não definido para este formato. Exportado no tamanho original da imagem.</Caption>}
     <div className="hx-card"><strong>Legenda</strong><p>{v?.legenda || 'Sem legenda.'}</p></div>
 
     {eAncora && progresso && <EtapasLote progresso={progresso} />}
@@ -222,7 +281,7 @@ export function PecaDetalhe({ pecaId, formatos, onVoltar, onChange, textoVoltar 
       {p.estado === 'aprovada' && <div className="hx-card hx-ready"><h4>Pronta para publicar</h4>
         <div className="hx-opts">
           <FileButton variant="secondary" onClick={() => navigator.clipboard?.writeText(v?.legenda || '')}>Copiar legenda</FileButton>
-          {v?.asset_paths?.[0] && <FileButton variant="secondary" onClick={baixar}>Baixar arte</FileButton>}
+          {v?.asset_paths?.[0] && <><FileButton variant="primary" disabled={exportando} onClick={exportar}>Exportar peça</FileButton><FileButton variant="secondary" onClick={baixar}>Baixar imagem original</FileButton></>}
           <FileButton variant="primary" disabled={enviando} onClick={() => agir('marcar_publicada', { p_peca_id: p.id, p_link: null })}>Marcar como publicada</FileButton>
           <FileButton variant="ghost" onClick={() => { setAcao('ajuste'); setTexto(''); }}>Pedir ajuste</FileButton>
         </div>
