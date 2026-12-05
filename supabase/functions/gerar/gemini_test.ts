@@ -202,7 +202,7 @@ Deno.test("imagem usa Interactions, 1K e envia referência somente quando fornec
   assertIgual(payloads[0].store, false, "Interactions não armazena interação");
   assertIgual(payloads[0].response_format, {
     type: "image",
-    mime_type: "image/png",
+    mime_type: "image/jpeg",
     aspect_ratio: "3:4",
     image_size: "1K",
   }, "formato e tamanho imagem");
@@ -215,6 +215,11 @@ Deno.test("imagem usa Interactions, 1K e envia referência somente quando fornec
     (payloads[1].input as unknown[]).length,
     2,
     "família envia texto e imagem",
+  );
+  assertIgual(
+    (payloads[1].input as Array<Record<string, unknown>>)[1].mime_type,
+    "image/jpeg",
+    "referência JPEG mantém o MIME de entrada",
   );
   assertIgual(familia.bytes.length, 8, "base64 decodificado");
   assertIgual(conceito.reportedMimeType, "image/png", "mime reportado");

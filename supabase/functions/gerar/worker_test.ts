@@ -515,15 +515,48 @@ Deno.test("arte usa path com job id, MIME dos bytes e registra estimativa sem us
   );
 });
 
+Deno.test("saída JPEG grava .jpg e propaga image/jpeg até a versão", async () => {
+  const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xd9]);
+  const { port, calls, uploaded } = fakePort({
+    jobs: [job("gerar_imagem")],
+  });
+  const jpegResponse: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      steps: [{
+        type: "model_output",
+        content: [{
+          type: "image",
+          data: btoa(String.fromCharCode(...jpegBytes)),
+          mime_type: "image/jpeg",
+        }],
+      }],
+    }));
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: jpegResponse,
+    now: () => 0,
+  });
+
+  const path = "account-1/peca-1/v1/arte-job-1.jpg";
+  assertIgual(uploaded[0]?.path, path, "path da saída JPEG");
+  assertIgual(uploaded[0]?.mimeType, "image/jpeg", "MIME do upload");
+  const gravar = calls.find((call) => call.name === "gravar_arte_versao");
+  assertIgual(gravar?.args.p_path, path, "path gravado na versão");
+  const saida = calls.find((call) => call.name === "concluir_job")?.args
+    .p_saida as Record<string, unknown>;
+  assertIgual(saida.path, path, "path concluído");
+  assertIgual(saida.mime, "image/jpeg", "MIME concluído");
+});
+
 Deno.test("tipo do arquivo vem dos bytes, não do MIME declarado", async () => {
-  const { port, uploaded } = fakePort({ jobs: [job("gerar_imagem")] });
-  const fetcher: typeof fetch = async () =>
-    Response.json({
+  const { port, calls, uploaded } = fakePort({ jobs: [job("gerar_imagem")] });
+  const fetcher: typeof fetch = () =>
+    Promise.resolve(Response.json({
       output_image: {
         data: btoa(String.fromCharCode(...pngBytes)),
         mime_type: "image/jpeg",
       },
-    });
+    }));
   await processarFila(port, {
     apiKey: "chave-falsa-de-teste",
     fetcher,
@@ -535,6 +568,60 @@ Deno.test("tipo do arquivo vem dos bytes, não do MIME declarado", async () => {
     "extensão dos bytes",
   );
   assertIgual(uploaded[0].mimeType, "image/png", "MIME dos bytes");
+  const path = "account-1/peca-1/v1/arte-job-1.png";
+  const gravar = calls.find((call) => call.name === "gravar_arte_versao");
+  assertIgual(gravar?.args.p_path, path, "path PNG gravado");
+  const saida = calls.find((call) => call.name === "concluir_job")?.args
+    .p_saida as Record<string, unknown>;
+  assertIgual(saida.path, path, "path PNG concluído");
+  assertIgual(saida.mime, "image/png", "MIME PNG concluído");
+});
+
+Deno.test("bytes de saída desconhecidos falham e registram uso descartado", async () => {
+  const { port, calls } = fakePort({ jobs: [job("gerar_imagem")] });
+  const respostaDesconhecida: typeof fetch = () =>
+    Promise.resolve(Response.json({
+      steps: [{
+        type: "model_output",
+        content: [{
+          type: "image",
+          data: btoa(String.fromCharCode(0, 1, 2, 3)),
+          mime_type: "image/jpeg",
+        }],
+      }],
+    }));
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: respostaDesconhecida,
+    now: () => 0,
+  });
+  const falha = calls.find((call) => call.name === "falhar_job_final")?.args;
+  assertIgual(
+    falha?.p_erro,
+    "Formato de imagem retornado pelo Gemini não reconhecido.",
+    "erro de formato",
+  );
+  const uso = calls.find((call) => call.name === "registrar_uso")?.args;
+  assertIgual(uso?.p_descartada, true, "uso descartado");
+});
+
+Deno.test("HTTP 400 sem imagem não registra uso", async () => {
+  const { port, calls } = fakePort({ jobs: [job("gerar_imagem")] });
+  await processarFila(port, {
+    apiKey: "chave-falsa-de-teste",
+    fetcher: () => Promise.resolve(new Response(null, { status: 400 })),
+    now: () => 0,
+  });
+  const falha = calls.find((call) => call.name === "falhar_job_final")?.args;
+  assertIgual(
+    falha?.p_erro,
+    "Solicitação recusada pelo Gemini (400)",
+    "400 sem corpo tem erro seguro",
+  );
+  assert(
+    !calls.some((call) => call.name === "registrar_uso"),
+    "sem imagem ou tokens não registra custo",
+  );
 });
 
 Deno.test("imagem retornada mas upload falho registra custo descartado", async () => {
@@ -912,6 +999,124 @@ Deno.test("imagem conceito envia apoio válido e registra só o nome do campo", 
     "[]",
     "apoio válido não gera aviso",
   );
+});
+
+Deno.test("apoio envia PNG, JPEG e WebP por magic bytes e ignora GIF/texto", async () => {
+  const formatos = [
+    {
+      mime: "image/png",
+      bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    },
+    { mime: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff]) },
+    {
+      mime: "image/webp",
+      bytes: new Uint8Array([
+        82,
+        73,
+        70,
+        70,
+        0,
+        0,
+        0,
+        0,
+        87,
+        69,
+        66,
+        80,
+      ]),
+    },
+    { mime: null, bytes: new Uint8Array([71, 73, 70, 56, 57, 97]) },
+    { mime: null, bytes: new TextEncoder().encode("texto") },
+  ];
+  for (const formato of formatos) {
+    const { port, calls } = fakePort({
+      jobs: [job("gerar_imagem")],
+      identity: { ...identidadeTeste, imagem_path: "account-1/apoio.img" },
+      support: { bytes: formato.bytes, mimeType: "application/octet-stream" },
+    });
+    const bodies: Array<Record<string, unknown>> = [];
+    await processarFila(port, {
+      apiKey: "chave-falsa-de-teste",
+      fetcher: (_input, init = {}) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return respostaImagem(new Request("https://fake.test"), {});
+      },
+      now: () => 0,
+    });
+    const input = bodies[0].input as Array<Record<string, unknown>>;
+    const saida = calls.find((call) => call.name === "concluir_job")?.args
+      .p_saida as Record<string, unknown>;
+    const avisos = (saida.config_usada as Record<string, unknown>)
+      .avisos as string[];
+    if (formato.mime) {
+      assertIgual(input.length, 2, `${formato.mime} é enviado`);
+      assertIgual(input[1].mime_type, formato.mime, "MIME do apoio");
+      assert(
+        !avisos.some((aviso) => aviso.includes("formato inválido")),
+        "formato aceito sem aviso de invalidade",
+      );
+    } else {
+      assertIgual(input.length, 1, "formato não suportado é ignorado");
+      assert(
+        avisos.some((aviso) => aviso.includes("formato inválido")),
+        "formato inválido gera aviso",
+      );
+    }
+  }
+});
+
+Deno.test("referência de família mantém PNG, JPEG e WebP pelo magic byte", async () => {
+  const familyContext: ContextoGeracao = {
+    ...contexto,
+    job: { ...contexto.job, entrada: { modo: "familia" } },
+    visual_ref_path: "account-1/anchor/v1/ref",
+  };
+  const formatos = [
+    {
+      mime: "image/png",
+      bytes: new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]),
+    },
+    { mime: "image/jpeg", bytes: new Uint8Array([0xff, 0xd8, 0xff]) },
+    {
+      mime: "image/webp",
+      bytes: new Uint8Array([
+        82,
+        73,
+        70,
+        70,
+        0,
+        0,
+        0,
+        0,
+        87,
+        69,
+        66,
+        80,
+      ]),
+    },
+  ];
+  for (const formato of formatos) {
+    const { port } = fakePort({
+      jobs: [job("gerar_imagem", { entrada: { modo: "familia" } })],
+      context: familyContext,
+      ref: { bytes: formato.bytes, mimeType: "application/octet-stream" },
+    });
+    let input: Array<Record<string, unknown>> = [];
+    await processarFila(port, {
+      apiKey: "chave-falsa-de-teste",
+      fetcher: (_url, init = {}) => {
+        const body = JSON.parse(String(init.body));
+        input = body.input;
+        return respostaImagem(new Request("https://fake.test"), {});
+      },
+      now: () => 0,
+    });
+    assertIgual(
+      input[1].mime_type,
+      formato.mime,
+      "MIME da referência aprovada",
+    );
+  }
 });
 
 Deno.test("apoio de 2 MiB é aceito e 2 MiB + 1 byte é ignorado com aviso", async () => {

@@ -6,6 +6,7 @@ export const MODELOS_GEMINI = {
 } as const;
 
 const GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta";
+const MIME_SAIDA_IMAGEM = "image/jpeg";
 export const MAX_GEMINI_TIMEOUT_MS = 60_000;
 export const MAX_OUTPUT_TOKENS = 4096;
 
@@ -434,7 +435,7 @@ export async function chamarGeminiImagem(
     store: false,
     response_format: {
       type: "image",
-      mime_type: "image/png",
+      mime_type: MIME_SAIDA_IMAGEM,
       aspect_ratio: aspectRatio,
       image_size: "1K",
     },
