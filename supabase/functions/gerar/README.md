@@ -12,7 +12,7 @@ imagem ou dados internos de jobs.
 - Supabase injeta `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEYS` e
   `SUPABASE_SECRET_KEYS`; a função usa a entrada `default`.
 - `supabase/config.toml` mantém `verify_jwt = true`.
-- CORS aceita `https://ninho-caiman.netlify.app` e `http://localhost:5173`.
+- CORS aceita `https://ninho-caiman.netlify.app`, `http://localhost:5173` e `http://127.0.0.1:5173`.
 - Usuários autenticados não têm permissão para ler `jobs.saida`. A 0011 mantém
   os metadados necessários à view `v_lote_progresso`.
 

@@ -93,6 +93,7 @@ function fakePort(options: {
   identity?: IdentidadeGeracao | null;
   support?: { bytes: Uint8Array; mimeType: string } | null;
   uploadFails?: boolean;
+  jobStatus?: () => string | null;
 } = {}) {
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   const uploaded: Array<{ path: string; mimeType: string }> = [];
@@ -108,6 +109,9 @@ function fakePort(options: {
     }
     : null;
   const port: WorkerPort = {
+    async lerStatusJob() {
+      return options.jobStatus?.() ?? "rodando";
+    },
     async rpc(name, args = {}) {
       calls.push({ name, args });
       if (name === "recuperar_presos") return { data: 0, error: null };
@@ -288,6 +292,40 @@ Deno.test("texto grava versão, uso e saída interna sem devolver conteúdo", as
     !JSON.stringify(logs).includes("Aprovar primeiro"),
     "log não contém conteúdo do job",
   );
+});
+
+Deno.test("ajuste de texto preserva o conceito visual anterior", async () => {
+  const conceitoAnterior = { cena: "Mesa organizada", clima: "calmo", cores_da_marca: "azul" };
+  const { port, calls } = fakePort({
+    jobs: [job("gerar_texto", {
+      entrada: { modo: "ajuste", alvo: "texto", conceito_versao_id: "versao-anterior" },
+    })],
+    visualConcept: { conceito: conceitoAnterior },
+  });
+  await processarFila(port, { apiKey: "chave-falsa", fetcher: respostaTexto });
+  const concluiu = calls.find((call) => call.name === "concluir_job");
+  const saida = concluiu?.args.p_saida as Record<string, unknown>;
+  assertIgual(saida.visual_conceito, conceitoAnterior, "conceito anterior preservado");
+});
+
+Deno.test("parar job aborta Gemini e não conta a parada como falha", async () => {
+  let status = "rodando";
+  const fetcher: typeof fetch = (_input, init = {}) => new Promise((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => {
+      reject(new DOMException("Interrompido", "AbortError"));
+    }, { once: true });
+    setTimeout(() => { status = "cancelado"; }, 10);
+  });
+  const { port, calls } = fakePort({ jobs: [job()], jobStatus: () => status });
+  const logs: Array<Record<string, unknown>> = [];
+  const resultado = await processarFila(port, {
+    apiKey: "chave-falsa", fetcher, log: (event) => logs.push(event),
+  });
+  assertIgual(resultado, { processados: 1, concluidos: 0, falhas: 0, cancelados: 1 },
+    "resumo de geração parada");
+  assert(!calls.some((call) => call.name === "falhar_job" || call.name === "falhar_job_final"),
+    "não marca job cancelado como erro");
+  assertIgual(logs[0].status, "cancelado", "status de log");
 });
 
 Deno.test("429 e 5xx usam backoff, 402 falha final, sem vazar corpo", async () => {

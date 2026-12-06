@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   COLUNAS_JOB, aprovarConceito, carregarProgresso, criarCicloGeracao, erroDeTeto,
-  erroRpc, estadoJob, etapasLote, mensagemSeguraErro, podeMostrarPortao,
-  precisaContinuar, recusarConceito,
+  erroRpc, estadoImagem, estadoJob, etapasLote, gerarImagemPeca,
+  limiteVersoesAtingido, mensagemSeguraErro, pedirAjustePeca, podeAprovarPeca, podeMostrarPortao,
+  precisaContinuar, recusarConceito, repetirEtapa,
 } from './progressoLote';
 import type { JobLote, ProgressoLote } from './progressoLote';
 
@@ -93,8 +94,22 @@ describe('etapasLote', () => {
     const e = etapasLote(progresso([
       job({ id: 'j1', tipo: 'gerar_imagem', status: 'erro', entrada: { modo: 'conceito' }, criado_em: '2026-12-04T10:00:00Z' }),
       job({ id: 'j2', tipo: 'gerar_imagem', status: 'ok', entrada: { modo: 'conceito' }, criado_em: '2026-12-04T10:05:00Z' }),
-    ], { conceito_aprovado_em: '2026-12-04T10:01:00Z' }), AGORA);
-    expect(e[2].estado).toBe('Pronto');
+    ], { conceito_aprovado_em: '2026-12-04T10:01:00Z' }), AGORA, 'account/p1/v1/arte.jpg');
+    expect(e[2].estado).toBe('Pronta');
+  });
+
+  it('não marca imagem pronta pelo job se a versão não tem arquivo', () => {
+    const p = progresso([job({ tipo: 'gerar_imagem', status: 'ok', entrada: { modo: 'conceito' } })], {
+      conceito_aprovado_em: '2026-12-04T10:01:00Z',
+    });
+    expect(etapasLote(p, AGORA, '').find(e => e.titulo === '3 Imagem do conceito')?.estado).toBe('Falhou');
+    expect(etapasLote(p, AGORA, 'account/peca/v1/arte.jpg').find(e => e.titulo === '3 Imagem do conceito')?.estado).toBe('Pronta');
+  });
+
+  it('texto manual pula a etapa e libera aprovação do conceito', () => {
+    const e = etapasLote(progresso([]), AGORA, '', true);
+    expect(e[0].estado).toBe('Pulado (manual)');
+    expect(e[1].estado).toBe('Esperando aprovação');
   });
 });
 
@@ -120,6 +135,23 @@ describe('portão do conceito', () => {
     expect(podeMostrarPortao(progresso([job({ status: 'ok' })], { conceito_aprovado_em: '2026-12-04T10:00:00Z' }), 'p1', 'Chamada')).toBe(false);
     expect(podeMostrarPortao(progresso([job({ status: 'pendente' })]), 'p1', 'Chamada')).toBe(false);
   });
+
+  it('texto manual pode aprovar o conceito sem job de texto', () => {
+    const p = progresso([]);
+    expect(podeMostrarPortao(p, 'p1', 'Chamada', 'v1', true)).toBe(true);
+    expect(podeMostrarPortao(p, 'p1', '', 'v1', true)).toBe(false);
+  });
+
+  it('não usa o job de texto antigo para liberar o conceito da versão nova', () => {
+    const p = progresso([job({ status: 'ok', versao_id: 'v1' })]);
+    expect(podeMostrarPortao(p, 'p1', 'Chamada nova', 'v2')).toBe(false);
+    expect(podeMostrarPortao(p, 'p1', 'Chamada', 'v1')).toBe(true);
+  });
+
+  it('conceito reaberto pode voltar à aprovação usando o texto preservado', () => {
+    const p = progresso([job({ status: 'ok', versao_id: 'v1' })]);
+    expect(podeMostrarPortao(p, 'p1', 'Chamada preservada', 'v2', false, true)).toBe(true);
+  });
 });
 
 describe('ações do portão', () => {
@@ -141,6 +173,85 @@ describe('ações do portão', () => {
     });
     expect(r.ok).toBe(false);
     expect(chamou).toBe(false);
+  });
+});
+
+describe('geração da imagem da versão', () => {
+  it('pede imagem da versão selecionada e inicia a fila', async () => {
+    const ordem: string[] = [];
+    const r = await gerarImagemPeca('l1', 'p1', 'v3', {
+      rpc: async (fn, params) => { ordem.push(`${fn}:${params.p_versao_id}`); return { error: null }; },
+      invocar: async () => { ordem.push('gerar'); return { ok: true, processados: 1 }; },
+    });
+    expect(r.ok).toBe(true);
+    expect(ordem).toEqual(['aprovar_conceito:v3', 'gerar']);
+  });
+});
+
+describe('intervenção na etapa', () => {
+  it('repete exatamente o job escolhido', async () => {
+    const chamadas: unknown[] = [];
+    await repetirEtapa('job-imagem', {
+      rpc: async (fn, params) => { chamadas.push([fn, params]); return { error: null }; },
+      invocar: async () => ({ ok: true, processados: 1 }),
+    });
+    expect(chamadas).toEqual([['repetir_etapa', { p_id: 'job-imagem' }]]);
+  });
+});
+
+describe('estado real da imagem', () => {
+  it('só mostra pronta quando existe arquivo', () => {
+    expect(estadoImagem('pecas/p1/v1.jpg', job({ status: 'ok' }))).toBe('Pronta');
+    expect(estadoImagem('', job({ status: 'ok' }))).toBe('Falhou');
+    expect(estadoImagem('', undefined)).toBe('Não gerada');
+    expect(estadoImagem('', job({ status: 'rodando' }))).toBe('Gerando');
+  });
+});
+
+describe('alvo do ajuste', () => {
+  it('ajuste de texto usa só a RPC de texto', async () => {
+    const chamadas: string[] = [];
+    await pedirAjustePeca('texto', 'l1', 'p1', 'Troque a chamada', {
+      rpc: async (fn) => { chamadas.push(fn); return { error: null }; },
+      invocar: async () => { chamadas.push('fila'); return { ok: true, processados: 1 }; },
+    });
+    expect(chamadas).toEqual(['pedir_ajuste_peca', 'fila']);
+  });
+
+  it('ajuste de imagem usa só a RPC de imagem e inicia a fila', async () => {
+    const chamadas: string[] = [];
+    await pedirAjustePeca('imagem', 'l1', 'p1', 'Mesa organizada', {
+      rpc: async (fn, params) => { chamadas.push(`${fn}:${params.p_alvo}`); return { error: null }; },
+      invocar: async () => { chamadas.push('fila'); return { ok: true, processados: 1 }; },
+    });
+    expect(chamadas).toEqual(['outro_conceito_visual:imagem', 'fila']);
+  });
+
+  it('ajuste de conceito reabre a etapa sem regerar texto ou imagem', async () => {
+    const chamadas: string[] = [];
+    await pedirAjustePeca('conceito', 'l1', 'p1', 'Rever a direção', {
+      rpc: async (fn) => { chamadas.push(fn); return { error: null }; },
+      invocar: async () => { chamadas.push('fila'); return { ok: true, processados: 1 }; },
+    });
+    expect(chamadas).toEqual(['reabrir_conceito']);
+  });
+});
+
+describe('chave do limite de versões', () => {
+  it('não bloqueia a 4ª versão por padrão e bloqueia quando a chave está ligada', () => {
+    expect(limiteVersoesAtingido(false, 3, 3)).toBe(false);
+    expect(limiteVersoesAtingido(false, 4, 3)).toBe(false);
+    expect(limiteVersoesAtingido(true, 2, 3)).toBe(false);
+    expect(limiteVersoesAtingido(true, 3, 3)).toBe(true);
+  });
+});
+
+describe('aprovação exige imagem', () => {
+  it('bloqueia peça sem arquivo e libera quando a imagem existe', () => {
+    const versao = { id: 'v1', status: 'aguardando' };
+    expect(podeAprovarPeca('em_revisao', versao, versao, true, false)).toBe(false);
+    expect(podeAprovarPeca('em_revisao', versao, versao, true, true)).toBe(true);
+    expect(podeAprovarPeca('em_revisao', versao, versao, false, false)).toBe(true);
   });
 });
 

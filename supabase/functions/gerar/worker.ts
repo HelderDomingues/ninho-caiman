@@ -81,6 +81,7 @@ export class ConfiguracaoError extends Error {
 
 export interface WorkerPort {
   rpc(name: string, args?: Record<string, unknown>): Promise<RpcReply>;
+  lerStatusJob(jobId: string): Promise<string | null>;
   lerVersao(versaoId: string): Promise<VersionInfo | null>;
   lerConceito(
     pecaId: string,
@@ -118,7 +119,7 @@ export type WorkerOptions = {
 };
 export type WorkerSummary =
   | { processados: 0 }
-  | { processados: number; concluidos: number; falhas: number };
+  | { processados: number; concluidos: number; falhas: number; cancelados?: number };
 
 const MAX_JOBS = 3;
 const MAX_REQUEST_MS = 100_000;
@@ -174,7 +175,7 @@ export type WorkerLog = {
   job_id: string;
   tipo: string;
   duracao_ms: number;
-  status: "ok" | "erro" | "pendente";
+  status: "ok" | "erro" | "cancelado" | "pendente";
 };
 
 function objeto(value: unknown): value is Record<string, unknown> {
@@ -238,6 +239,47 @@ async function falhar(
   });
 }
 
+async function foiCancelado(port: WorkerPort, jobId: string): Promise<boolean> {
+  try {
+    return await port.lerStatusJob(jobId) === "cancelado";
+  } catch {
+    return false;
+  }
+}
+
+function esperar(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function comSinalDeCancelamento<T>(
+  port: WorkerPort,
+  job: WorkerJob,
+  acao: (sinal: AbortSignal) => Promise<T>,
+): Promise<{ valor?: T; cancelado: boolean }> {
+  if (await foiCancelado(port, job.id)) return { cancelado: true };
+  const controller = new AbortController();
+  let acompanhar = true;
+  let encerrarEspera!: () => void;
+  const fim = new Promise<void>((resolve) => { encerrarEspera = resolve; });
+  const observador = (async () => {
+    while (acompanhar && !controller.signal.aborted) {
+      await Promise.race([esperar(250), fim]);
+      if (acompanhar && await foiCancelado(port, job.id)) {
+        controller.abort();
+        return;
+      }
+    }
+  })();
+  try {
+    const valor = await acao(controller.signal);
+    return { valor, cancelado: await foiCancelado(port, job.id) };
+  } finally {
+    acompanhar = false;
+    encerrarEspera();
+    await observador;
+  }
+}
+
 async function registrarUsoTexto(
   port: WorkerPort,
   job: WorkerJob,
@@ -296,7 +338,7 @@ async function etapaTexto(
   fetcher: typeof fetch,
   startedAt: number,
   now: () => number,
-): Promise<"ok" | "erro"> {
+): Promise<"ok" | "erro" | "cancelado"> {
   if (!job.lote_id || !job.versao_id || !job.peca_id) {
     await falhar(port, job, "Job de texto sem lote, peça ou versão.", true);
     return "erro";
@@ -359,12 +401,14 @@ async function etapaTexto(
   let usage: GeminiTextoUsage | null = null;
   let saida;
   try {
-    const resposta = await chamarGeminiTexto(
-      prompt.texto,
-      apiKey,
-      fetcher,
-      timeout,
+    const tentativa = await comSinalDeCancelamento(port, job, (sinal) =>
+      chamarGeminiTexto(prompt.texto, apiKey, fetcher, timeout, sinal)
     );
+    if (tentativa.cancelado) {
+      if (tentativa.valor?.usage) await registrarUsoTexto(port, job, tentativa.valor.usage, true);
+      return "cancelado";
+    }
+    const resposta = tentativa.valor!;
     usage = resposta.usage;
     saida = parsearTexto(resposta.texto, {
       limite_chamada: contextoCompleto.formato.limite_chamada,
@@ -374,6 +418,12 @@ async function etapaTexto(
       regras_cadastradas: !!config.identidade?.regras.trim(),
     });
   } catch (error) {
+    if (await foiCancelado(port, job.id)) {
+      if (error instanceof GeminiError && error.usage) {
+        await registrarUsoTexto(port, job, error.usage, true);
+      }
+      return "cancelado";
+    }
     if (error instanceof GeminiError) {
       logGeminiFalha(job, "texto", error, {
         aspect_ratio: null,
@@ -394,6 +444,28 @@ async function etapaTexto(
       falha.final,
     );
     return "erro";
+  }
+
+  if (await foiCancelado(port, job.id)) {
+    if (usage) await registrarUsoTexto(port, job, usage, true);
+    return "cancelado";
+  }
+
+  let visualConceito = saida.visual_conceito;
+  if (job.entrada.alvo === "texto") {
+    const conceitoVersaoId = job.entrada.conceito_versao_id;
+    if (job.peca_id && typeof conceitoVersaoId === "string") {
+      const anterior = lerConceitoLido(
+        await port.lerConceito(job.peca_id, conceitoVersaoId),
+      );
+      if (anterior.conceito) visualConceito = anterior.conceito;
+    } else if (contexto.peca.texto_origem === "manual") {
+      visualConceito = {
+        cena: `Imagem que complemente a chamada “${contexto.versao_anterior?.chamada || contexto.conceito}” e represente “${contexto.tema}”.`,
+        clima: "coerente com o tema e a identidade visual",
+        cores_da_marca: "usar a identidade visual configurada",
+      };
+    }
   }
 
   try {
@@ -423,7 +495,7 @@ async function etapaTexto(
     p_id: job.id,
     p_saida: {
       etapa: "texto",
-      visual_conceito: saida.visual_conceito,
+      visual_conceito: visualConceito,
       persona: saida.persona,
       config_usada: configUsada,
     },
@@ -490,7 +562,7 @@ async function etapaImagem(
   fetcher: typeof fetch,
   startedAt: number,
   now: () => number,
-): Promise<"ok" | "erro"> {
+): Promise<"ok" | "erro" | "cancelado"> {
   if (!job.lote_id || !job.versao_id || !job.peca_id) {
     await falhar(port, job, "Job de imagem sem lote, peça ou versão.", true);
     return "erro";
@@ -550,7 +622,14 @@ async function etapaImagem(
 
   const modo = contexto.job.entrada.modo === "familia" ? "familia" : "conceito";
   const lido = await conceitoParaImagem(port, job, modo);
-  if (!lido.conceito) {
+  const conceitoManual: ConceitoDaFonte | null = contexto.peca.texto_origem === "manual"
+    ? {
+      cena: `Imagem que represente “${contexto.tema}” e complemente a chamada “${contexto.conceito}”.`,
+      clima: "coerente com o tema e a identidade visual",
+      cores_da_marca: "usar a identidade visual configurada",
+    }
+    : null;
+  if (!lido.conceito && !conceitoManual) {
     const motivo = lido.motivo ?? "saida_invalida";
     console.error(JSON.stringify({
       job_id: job.id,
@@ -566,7 +645,7 @@ async function etapaImagem(
     );
     return "erro";
   }
-  const conceito = lido.conceito;
+  const conceito: ConceitoDaFonte = lido.conceito ?? conceitoManual!;
 
   const referencias: Array<{ bytes: Uint8Array; mimeType: string }> = [];
   if (modo === "familia") {
@@ -627,15 +706,32 @@ async function etapaImagem(
 
   let imagem;
   try {
-    imagem = await chamarGeminiImagem(
-      prompt.texto,
-      aspectRatio,
-      apiKey,
-      fetcher,
-      timeout,
-      referencias,
+    const tentativa = await comSinalDeCancelamento(port, job, (sinal) =>
+      chamarGeminiImagem(
+        prompt.texto,
+        aspectRatio,
+        apiKey,
+        fetcher,
+        timeout,
+        referencias,
+        sinal,
+      )
     );
+    if (tentativa.cancelado) {
+      if (tentativa.valor) await registrarUsoImagem(port, job, true, tentativa.valor.totalInputTokens);
+      return "cancelado";
+    }
+    imagem = tentativa.valor!;
   } catch (error) {
+    if (await foiCancelado(port, job.id)) {
+      if (
+        error instanceof GeminiError &&
+        (error.imageReturned || error.totalInputTokens !== null)
+      ) {
+        await registrarUsoImagem(port, job, true, error.totalInputTokens);
+      }
+      return "cancelado";
+    }
     if (error instanceof GeminiError) {
       logGeminiFalha(job, "imagem", error, {
         aspect_ratio: aspectRatio,
@@ -674,6 +770,10 @@ async function etapaImagem(
 
   const path =
     `${job.account_id}/${job.peca_id}/v${version.n}/arte-${job.id}.${imagemReal.ext}`;
+  if (await foiCancelado(port, job.id)) {
+    await registrarUsoImagem(port, job, true, imagem.totalInputTokens);
+    return "cancelado";
+  }
   try {
     await port.enviarImagem(path, imagem.bytes, imagemReal.mime);
     await rpc(port, "gravar_arte_versao", {
@@ -757,8 +857,9 @@ async function processarJob(
   options: WorkerOptions,
   startedAt: number,
   now: () => number,
-): Promise<"ok" | "erro"> {
+): Promise<"ok" | "erro" | "cancelado"> {
   try {
+    if (await foiCancelado(port, job.id)) return "cancelado";
     if (!options.apiKey) {
       await falhar(port, job, "Secret GEMINI_API_KEY não configurado.", true);
       return "erro";
@@ -791,6 +892,7 @@ async function processarJob(
         now,
       );
   } catch (error) {
+    if (await foiCancelado(port, job.id)) return "cancelado";
     if (error instanceof ConfiguracaoError) {
       await falhar(port, job, error.message, error.final);
       return "erro";
@@ -811,6 +913,7 @@ export async function processarFila(
   let processados = 0;
   let concluidos = 0;
   let falhas = 0;
+  let cancelados = 0;
 
   while (
     processados < MAX_JOBS && now() - startedAt < STOP_CLAIMING_MS &&
@@ -825,7 +928,7 @@ export async function processarFila(
     const job = raw as unknown as WorkerJob;
     processados++;
 
-    let result: "ok" | "erro";
+    let result: "ok" | "erro" | "cancelado";
     if (now() - startedAt >= STOP_CLAIMING_MS) {
       await falhar(port, job, "Job devolvido ao prazo de execução.", false);
       result = "erro";
@@ -833,17 +936,18 @@ export async function processarFila(
       result = await processarJob(port, job, options, startedAt, now);
     }
     if (result === "ok") concluidos++;
+    else if (result === "cancelado") cancelados++;
     else falhas++;
 
     options.log?.({
       job_id: job.id,
       tipo: job.tipo,
       duracao_ms: Math.max(0, now() - startedJobAt),
-      status: result === "ok" ? "ok" : "erro",
+      status: result,
     });
   }
 
   return processados === 0
     ? { processados: 0 }
-    : { processados, concluidos, falhas };
+    : { processados, concluidos, falhas, ...(cancelados ? { cancelados } : {}) };
 }

@@ -11,6 +11,8 @@ const estado = vi.hoisted(() => ({
   removes: [] as string[][],
   upserts: [] as Record<string, unknown>[],
   erroUpsert: null as string | null,
+  semLinhaAtualizada: false,
+  semLinhaUpsert: false,
   identidade: {} as Record<string, unknown>,
 }));
 
@@ -33,14 +35,41 @@ vi.mock('./supabase', () => {
         : tabela === 'limites' || tabela === 'rotina_pesquisa' ? null : [];
       return {
         select: () => consulta(dados),
-        update: () => ({ eq: () => Promise.resolve({ error: null }) }),
+        update: () => {
+          const p: any = {
+            eq: () => p,
+            select: () => p,
+            maybeSingle: () => Promise.resolve({ data: estado.semLinhaAtualizada ? null : { id: conta.id }, error: null }),
+            then: (ok: any, erro: any) => Promise.resolve({ data: estado.semLinhaAtualizada ? null : { id: conta.id }, error: null }).then(ok, erro),
+          };
+          return p;
+        },
         upsert: (linha: Record<string, unknown>) => {
           estado.upserts.push(linha);
-          return Promise.resolve({
+          const resposta = {
+            data: estado.semLinhaUpsert ? null : Array.isArray(linha)
+              ? linha.map((x: any) => ({ account_id: conta.id, formato_id: x.formato_id, rede: x.rede }))
+              : { account_id: conta.id },
             error: estado.erroUpsert ? { message: estado.erroUpsert } : null,
-          });
+          };
+          const p: any = {
+            select: () => p,
+            maybeSingle: () => Promise.resolve(resposta),
+            single: () => Promise.resolve(resposta),
+            then: (ok: any, erro: any) => Promise.resolve(resposta).then(ok, erro),
+          };
+          return p;
         },
-        delete: () => ({ eq: () => ({ in: () => Promise.resolve({ error: null }) }) }),
+        delete: () => {
+          const p: any = {
+            eq: () => p,
+            in: () => p,
+            select: () => p,
+            maybeSingle: () => Promise.resolve({ data: { id: 'fonte-1' }, error: null }),
+            then: (ok: any, erro: any) => Promise.resolve({ data: [], error: null }).then(ok, erro),
+          };
+          return p;
+        },
         insert: () => ({ select: () => ({ single: () => Promise.resolve({ data: {}, error: null }) }) }),
       };
     },
@@ -105,6 +134,8 @@ beforeEach(async () => {
   estado.removes.length = 0;
   estado.upserts.length = 0;
   estado.erroUpsert = null;
+  estado.semLinhaAtualizada = false;
+  estado.semLinhaUpsert = false;
   estado.identidade = { imagem_path: `${conta.id}/imagem_path.jpg` };
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal('createImageBitmap', async () => ({ width: 800, height: 400, close() {} }));
@@ -160,5 +191,26 @@ describe('imagem de apoio em Configurações', () => {
 
     expect(estado.upserts[0]).toMatchObject({ imagem_path: `${conta.id}/imagem_path.jpg` });
     expect(estado.removes).toEqual([]);
+  });
+});
+
+describe('confirmação de salvamento', () => {
+  it('grava a chave de versão junto aos limites e confirma', async () => {
+    await act(async () => { botao('Limites e rotina')?.click(); });
+    await act(async () => { (container.querySelector('input[type="checkbox"]') as HTMLInputElement)?.click(); });
+    await esperar(() => container.textContent!.includes('Você tem alterações não salvas'));
+    await act(async () => { botao('Salvar')?.click(); });
+    await esperar(() => container.textContent!.includes('Salvo.'));
+    expect(estado.upserts[0]).toMatchObject({ limite_versoes_ativo: true });
+  });
+
+  it('não confirma quando o upsert não devolve a linha gravada', async () => {
+    estado.semLinhaUpsert = true;
+    await act(async () => { botao('Limites e rotina')?.click(); });
+    await act(async () => { (container.querySelector('input[type="checkbox"]') as HTMLInputElement)?.click(); });
+    await esperar(() => container.textContent!.includes('Você tem alterações não salvas'));
+    await act(async () => { botao('Salvar')?.click(); });
+    await esperar(() => container.querySelector('[role="alert"]') !== null);
+    expect(container.textContent).not.toContain('Salvo.');
   });
 });

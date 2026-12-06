@@ -7,11 +7,12 @@ import { formatarReais, paraCentavos } from './dinheiro';
 import { LogoCampo } from './logoCampo';
 import type { TipoImagemLogo } from './logoValidacao';
 import { agendarExclusao, caminhoMarca, contentTypeImagem, remocaoSegura, validarFonte } from './arquivoMarca';
+import { carregarFonteArmazenada } from './arte/renderArte';
 
 type Formato = { id: string; canal: string; formato: string; tipo: string; proporcao: string | null; ordem: number };
 type Fonte = { id: string; nome: string; url: string | null };
 type Persona = { id: string; nome: string; descricao: string; redes: string[] };
-type Limites = { max_versoes_por_peca: number; teto_gasto_por_pauta_centavos: number | null };
+type Limites = { max_versoes_por_peca: number; teto_gasto_por_pauta_centavos: number | null; limite_versoes_ativo: boolean };
 type Rotina = { frequencia: string; pautas_por_dia: number; hora_local: string; ativa: boolean };
 type Identidade = {
   cor_primaria: string; cor_secundaria: string; fonte_titulo: string; fonte_texto: string;
@@ -33,7 +34,7 @@ const SECOES = [
 ];
 
 const ROTINA_PADRAO: Rotina = { frequencia: 'dias_uteis', pautas_por_dia: 3, hora_local: '07:00', ativa: false };
-const LIMITES_PADRAO: Limites = { max_versoes_por_peca: 3, teto_gasto_por_pauta_centavos: null };
+const LIMITES_PADRAO: Limites = { max_versoes_por_peca: 3, teto_gasto_por_pauta_centavos: null, limite_versoes_ativo: false };
 const IDENT_VAZIA: Identidade = {
   cor_primaria: '', cor_secundaria: '', fonte_titulo: '', fonte_texto: '',
   regras: '', logo_path: '', logo_clara_path: '', imagem_path: '', fonte_arquivo_path: '',
@@ -42,6 +43,7 @@ const redesVazias = (): Record<string, Rede> =>
   Object.fromEntries(REDES.map(r => [r, { perfil: '', ajuste: '' }]));
 
 function erroPt(msg: string) {
+  if (/limite_versoes_ativo/i.test(msg)) return 'A configuração do limite de versões ainda não existe no banco. A migração 0012 é necessária.';
   if (/row-level security|permission denied|insufficient_privilege/i.test(msg)) {
     return 'Você não tem permissão para alterar esta conta.';
   }
@@ -93,6 +95,7 @@ export function Configuracoes({ conta, onContaAtualizada }: {
   const [limites, setLimites] = useState<Limites>(LIMITES_PADRAO);
   const [rotina, setRotina] = useState<Rotina>(ROTINA_PADRAO);
   const [teto, setTeto] = useState('');
+  const [fonteAviso, setFonteAviso] = useState('');
   const [novaFonte, setNovaFonte] = useState({ nome: '', url: '' });
   const [salvando, setSalvando] = useState(false);
   const [snap, setSnap] = useState<Record<string, any>>({});
@@ -120,13 +123,24 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     setCarregando(true);
     setErroCarga('');
     try {
+      const buscarLimites = async () => {
+        const atual = await supabase.from('limites')
+          .select('max_versoes_por_peca,teto_gasto_por_pauta_centavos,limite_versoes_ativo')
+          .eq('account_id', conta.id).maybeSingle();
+        if (!atual.error) return atual;
+        if (!/limite_versoes_ativo|schema cache|does not exist/i.test(atual.error.message || '')) return atual;
+        const antigo = await supabase.from('limites')
+          .select('max_versoes_por_peca,teto_gasto_por_pauta_centavos')
+          .eq('account_id', conta.id).maybeSingle();
+        return { ...antigo, data: antigo.data ? { ...antigo.data, limite_versoes_ativo: false } : null };
+      };
       const [adm, fmt, af, fon, per, lim, rot, idv, red] = await Promise.all([
         supabase.rpc('is_account_admin', { acc: conta.id }),
         supabase.from('formatos').select('id,canal,formato,tipo,proporcao,ordem').order('ordem'),
         supabase.from('account_formatos').select('formato_id,ativo').eq('account_id', conta.id),
         supabase.from('fontes').select('id,nome,url').eq('account_id', conta.id).order('criado_em'),
         supabase.from('personas').select('id,nome,descricao,redes').eq('account_id', conta.id).order('criado_em'),
-        supabase.from('limites').select('max_versoes_por_peca,teto_gasto_por_pauta_centavos').eq('account_id', conta.id).maybeSingle(),
+        buscarLimites(),
         supabase.from('rotina_pesquisa').select('frequencia,pautas_por_dia,hora_local,ativa').eq('account_id', conta.id).maybeSingle(),
         supabase.from('identidade_visual').select('*').eq('account_id', conta.id).maybeSingle(),
         supabase.from('account_redes').select('rede,perfil,ajuste').eq('account_id', conta.id),
@@ -186,6 +200,18 @@ export function Configuracoes({ conta, onContaAtualizada }: {
   };
 
   useEffect(() => { carregar(); }, [conta.id]);
+
+  useEffect(() => {
+    let vivo = true;
+    if (!ident.fonte_arquivo_path || !supabase) {
+      setFonteAviso('');
+      return () => { vivo = false; };
+    }
+    carregarFonteArmazenada(supabase.storage, ident.fonte_arquivo_path, ident.fonte_titulo || 'sans-serif')
+      .then(() => { if (vivo) setFonteAviso('Fonte enviada carregada para a prévia e exportação.'); })
+      .catch(() => { if (vivo) setFonteAviso('Não foi possível carregar a fonte enviada. Verifique o arquivo antes de exportar.'); });
+    return () => { vivo = false; };
+  }, [ident.fonte_arquivo_path, ident.fonte_titulo]);
 
   // Avisa reload, fechamento de aba e cliques no menu lateral.
   useEffect(() => {
@@ -301,15 +327,17 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     setAviso('');
     try {
       if (secao === 'marca') {
-        const { error } = await supabase.from('accounts')
-          .update({ publico_geral: marca.publico, tom_de_voz: marca.tom }).eq('id', conta.id);
+        const { data, error } = await supabase.from('accounts')
+          .update({ publico_geral: marca.publico, tom_de_voz: marca.tom }).eq('id', conta.id).select('id').maybeSingle();
         if (error) throw error;
+        if (!data) throw new Error('Nenhuma alteração foi salva. Verifique sua permissão nesta conta.');
         onContaAtualizada({ publico_geral: marca.publico, tom_de_voz: marca.tom });
       } else if (secao === 'identidade') {
-        const { error } = await supabase.from('identidade_visual').upsert({
+        const { data, error } = await supabase.from('identidade_visual').upsert({
           account_id: conta.id, ...ident, atualizado_em: new Date().toISOString(),
-        }, { onConflict: 'account_id' });
+        }, { onConflict: 'account_id' }).select('account_id').maybeSingle();
         if (error) throw error;
+        if (!data) throw new Error('Nenhuma alteração foi salva. Verifique sua permissão nesta conta.');
         const paths = remocaoSegura(logoApagar, ident);
         if (paths.length) {
           const { error: erroRemocao } = await supabase.storage.from('marca').remove(paths);
@@ -331,13 +359,15 @@ export function Configuracoes({ conta, onContaAtualizada }: {
         const com = linhas.filter(l => l.perfil || l.ajuste);
         const sem = linhas.filter(l => !l.perfil && !l.ajuste).map(l => l.rede);
         if (com.length) {
-          const { error } = await supabase.from('account_redes').upsert(com, { onConflict: 'account_id,rede' });
+          const { data, error } = await supabase.from('account_redes').upsert(com, { onConflict: 'account_id,rede' }).select('rede');
           if (error) throw error;
+          if (!data || data.length !== com.length) throw new Error('Nem todas as redes foram salvas. Verifique sua permissão nesta conta.');
         }
         if (sem.length) {
-          const { error } = await supabase.from('account_redes').delete()
-            .eq('account_id', conta.id).in('rede', sem);
+          const { data, error } = await supabase.from('account_redes').delete()
+            .eq('account_id', conta.id).in('rede', sem).select('rede');
           if (error) throw error;
+          void data;
         }
       } else if (secao === 'personas') {
         const semNome = personas.find(p => !p.nome.trim());
@@ -351,17 +381,19 @@ export function Configuracoes({ conta, onContaAtualizada }: {
         }
         for (const p of personas) {
           const base = { nome: p.nome.trim(), descricao: p.descricao.trim(), redes: p.redes };
-          const { error } = p.id.startsWith('nova-')
-            ? await supabase.from('personas').insert({ account_id: conta.id, ...base })
-            : await supabase.from('personas').update(base).eq('id', p.id).eq('account_id', conta.id);
+          const { data, error } = p.id.startsWith('nova-')
+            ? await supabase.from('personas').insert({ account_id: conta.id, ...base }).select('id').single()
+            : await supabase.from('personas').update(base).eq('id', p.id).eq('account_id', conta.id).select('id').maybeSingle();
           if (error) throw error;
+          if (!data) throw new Error('Uma persona não foi salva. Verifique sua permissão nesta conta.');
         }
         await carregar();
       } else if (secao === 'formatos') {
-        const { error } = await supabase.from('account_formatos').upsert(formatos.map(f => ({
+        const { data, error } = await supabase.from('account_formatos').upsert(formatos.map(f => ({
           account_id: conta.id, formato_id: f.id, ativo: itens[f.id] ?? true,
-        })), { onConflict: 'account_id,formato_id' });
+        })), { onConflict: 'account_id,formato_id' }).select('formato_id');
         if (error) throw error;
+        if (!data || data.length !== formatos.length) throw new Error('Nem todos os formatos foram salvos. Verifique sua permissão nesta conta.');
       } else if (secao === 'limites') {
         const max = Math.min(20, Math.max(1, Number(limites.max_versoes_por_peca) || 3));
         const centavos = paraCentavos(teto);
@@ -371,14 +403,17 @@ export function Configuracoes({ conta, onContaAtualizada }: {
         const r1 = await supabase.from('limites').upsert({
           account_id: conta.id, max_versoes_por_peca: max,
           teto_gasto_por_pauta_centavos: centavos,
-        }, { onConflict: 'account_id' });
+          limite_versoes_ativo: limites.limite_versoes_ativo,
+        }, { onConflict: 'account_id' }).select('account_id').maybeSingle();
         if (r1.error) throw r1.error;
+        if (!r1.data) throw new Error('Os limites não foram salvos. Verifique sua permissão nesta conta.');
         const r2 = await supabase.from('rotina_pesquisa').upsert({
           account_id: conta.id, frequencia: rotina.frequencia,
           pautas_por_dia: Math.min(20, Math.max(1, Number(rotina.pautas_por_dia) || 1)),
           hora_local: rotina.hora_local || '07:00', ativa: rotina.ativa,
-        }, { onConflict: 'account_id' });
+        }, { onConflict: 'account_id' }).select('account_id').maybeSingle();
         if (r2.error) throw r2.error;
+        if (!r2.data) throw new Error('A rotina não foi salva. Verifique sua permissão nesta conta.');
         // Mostra de volta formatado e deixa o snapshot igual ao que ficou salvo.
         const tetoTexto = formatarReais(centavos);
         setTeto(tetoTexto);
@@ -387,7 +422,7 @@ export function Configuracoes({ conta, onContaAtualizada }: {
       if (secao !== 'personas' && secao !== 'limites' && secao !== 'identidade') {
         setSnap(s => ({ ...s, [secao]: JSON.parse(JSON.stringify(estadoDe(secao))) }));
       }
-      setAviso('Configurações salvas.');
+      setAviso('Salvo.');
       saida.ativo = false;
     } catch (e: any) {
       setMsgErro(erroPt(e?.message || 'Não foi possível salvar.'));
@@ -414,8 +449,9 @@ export function Configuracoes({ conta, onContaAtualizada }: {
     if (!supabase || !admin) return;
     setMsgErro('');
     setAviso('');
-    const { error } = await supabase.from('fontes').delete().eq('id', id).eq('account_id', conta.id);
+    const { data, error } = await supabase.from('fontes').delete().eq('id', id).eq('account_id', conta.id).select('id').maybeSingle();
     if (error) setMsgErro(erroPt(error.message));
+    else if (!data) setMsgErro('A fonte não foi removida. Verifique sua permissão nesta conta.');
     else {
       setFontes(fontes.filter(f => f.id !== id));
       setAviso('Fonte removida.');
@@ -485,6 +521,7 @@ export function Configuracoes({ conta, onContaAtualizada }: {
             onPathChange={(path) => setIdent(i => ({ ...i, imagem_path: path }))}
             onScheduleDelete={(path) => setLogoApagar(paths => [...new Set([...paths, path])])} />
           <Arquivo label="Arquivo da fonte" path={ident.fonte_arquivo_path} disabled={!admin} onPick={enviarFonte} />
+          {fonteAviso && <p role={fonteAviso.startsWith('Não') ? 'alert' : 'status'} className={fonteAviso.startsWith('Não') ? 'hx-auth-erro' : 'hx-status'}>{fonteAviso}</p>}
         </Group>}
 
         {secao === 'redes' && <Group heading="Redes">
@@ -555,6 +592,11 @@ export function Configuracoes({ conta, onContaAtualizada }: {
         {secao === 'limites' && <>
           <Group heading="Versões e gasto">
             <Caption>Teto de gasto vazio bloqueia geração paga.</Caption>
+            <label className="hx-check">
+              <input type="checkbox" checked={limites.limite_versoes_ativo} disabled={!admin}
+                onChange={(e) => setLimites({ ...limites, limite_versoes_ativo: e.target.checked })} />
+              Ativar limite de versões por peça
+            </label>
             <Campo type="number" min={1} max={20} label="Máximo de versões por peça" value={String(limites.max_versoes_por_peca)}
               onChange={(v) => setLimites({ ...limites, max_versoes_por_peca: Number(v) || 1 })} disabled={!admin} />
             <Campo label="Teto de gasto por pauta, em R$" value={teto} onChange={setTeto} disabled={!admin} />

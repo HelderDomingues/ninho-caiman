@@ -8,7 +8,7 @@ export const MSG_INICIO_FALHOU =
 type Rpc = (fn: string, params: Record<string, unknown>) => Promise<{ data?: any; error?: any }>;
 type Destino = { pecaId?: string; loteId?: string };
 type Deps = { rpc: Rpc; invocar: () => Promise<ResultadoInvocacao>; navegar: (destino: Destino) => void };
-type Entrada = { contaId: string; tema: string; pautaId: string | null; origem: string; personaId?: string | null };
+type Entrada = { contaId: string; tema: string; pautaId: string | null; origem: string; chamada: string; legenda: string; personaId?: string | null };
 
 export type ResultadoTema = {
   ok: boolean;
@@ -45,7 +45,9 @@ export async function criarTemaPrimeiroTeste(deps: Deps, entrada: Entrada): Prom
 
   // Texto manual continua no fluxo antigo e não chama a geração.
   if (entrada.origem === 'manual') {
-    const { data, error } = await deps.rpc('criar_tema', params);
+    const { data, error } = await deps.rpc('criar_tema_manual', {
+      ...params, p_chamada: entrada.chamada.trim(), p_legenda: entrada.legenda.trim(),
+    });
     if (error) return { ok: false, erro: erroRpc(error.message) };
     if (!data?.lote_id) return { ok: false, erro: 'Não foi possível criar o tema.' };
     deps.navegar({ loteId: data.lote_id, pecaId: data.pecas?.[0]?.id });

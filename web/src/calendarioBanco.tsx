@@ -77,7 +77,7 @@ export function CalendarioBanco({ conta }: { conta: Conta }) {
       {comData.length === 0 && pautasMes.length === 0 && <div className="hx-card hx-empty"><p>Nada com data neste mês ainda.</p></div>}
     </>}
     {aba === 'mat' && <>
-      <Caption>Linhas do plano do mês. A matriz é editada no passo 7.</Caption>
+      <Caption>Linhas do plano do mês.</Caption>
       {linhas.length === 0 ? <div className="hx-card hx-empty"><p>Nenhuma linha na matriz deste mês.</p></div>
         : <div className="hx-tablewrap"><table className="hx-table"><thead><tr><th>Tema</th><th>Data</th><th>Hora</th></tr></thead>
           <tbody>{linhas.map((l, i) => <tr key={i}><td>{l.tema}</td><td>{l.data_publicacao || 'Sem data'}</td><td>{l.hora_publicacao || ''}</td></tr>)}</tbody>

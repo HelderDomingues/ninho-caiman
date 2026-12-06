@@ -457,6 +457,15 @@ update _c set lote4 = (public.criar_tema_ia(
   'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Versões', null, 'uma_peca',
   array['ig_carrossel']::text[], null, 'ia')->>'lote_id')::uuid;
 update _c set p4 = (select id from pecas where lote_id = (select lote4 from _c));
+-- Quando a chave existir, testa o limite ligado; antes da 0012 vale o comportamento legado.
+do $$
+begin
+  if exists (select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'limites' and column_name = 'limite_versoes_ativo') then
+    execute 'update public.limites set limite_versoes_ativo = true where account_id = $1'
+      using 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'::uuid;
+  end if;
+end $$;
 select public.pedir_ajuste_peca((select p4 from _c), 'Primeiro ajuste');
 select public.pedir_ajuste_peca((select p4 from _c), 'Segundo ajuste');
 do $$ begin

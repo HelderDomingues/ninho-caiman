@@ -56,7 +56,7 @@ function makeHandler(userExists = true) {
   return { handler, calls };
 }
 
-Deno.test("OPTIONS usa CORS apenas da origem pública e localhost", async () => {
+Deno.test("OPTIONS permite a origem pública e os endereços locais previstos", async () => {
   const { handler } = makeHandler();
   const allowed = await handler(
     new Request("https://function.test.invalid", {
@@ -82,6 +82,19 @@ Deno.test("OPTIONS usa CORS apenas da origem pública e localhost", async () => 
     local.headers.get("access-control-allow-origin") ===
       "http://localhost:5173",
     "origem exata local",
+  );
+
+  const localLoopback = await handler(
+    new Request("https://function.test.invalid", {
+      method: "OPTIONS",
+      headers: { origin: "http://127.0.0.1:5173" },
+    }),
+  );
+  assert(localLoopback.status === 204, "preflight loopback permitido");
+  assert(
+    localLoopback.headers.get("access-control-allow-origin") ===
+      "http://127.0.0.1:5173",
+    "origem exata loopback local",
   );
 
   const denied = await handler(

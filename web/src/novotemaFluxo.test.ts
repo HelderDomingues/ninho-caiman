@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { criarTemaPrimeiroTeste, criarTrava, MSG_INICIO_FALHOU } from './novotemaFluxo';
 import type { ResultadoInvocacao } from './gerarFuncao';
 
-const entrada = { contaId: 'a1', tema: 'Tema do teste', pautaId: null, origem: 'ia' };
+const entrada = { contaId: 'a1', tema: 'Tema do teste', pautaId: null, origem: 'ia', chamada: '', legenda: '' };
 
 describe('novo tema do primeiro teste', () => {
   it('chama criar_tema_ia com um formato só e o atalho de uma peça', async () => {
@@ -46,17 +46,22 @@ describe('novo tema do primeiro teste', () => {
     expect(MSG_INICIO_FALHOU).toContain('Iniciar geração');
   });
 
-  it('não invoca a geração quando o texto é manual', async () => {
+  it('salva chamada e legenda manual e não inicia geração de texto', async () => {
     let invocou = 0;
+    const chamadas: any[] = [];
     const r = await criarTemaPrimeiroTeste({
-      rpc: async (fn) => ({ data: fn === 'criar_tema'
-        ? { lote_id: 'l1', pecas: [{ id: 'p1' }] }
-        : { lote_id: 'l1', peca_ancora_id: 'p1' }, error: null }),
+      rpc: async (fn, params) => {
+        chamadas.push([fn, params]);
+        return { data: { lote_id: 'l1', peca_ancora_id: 'p1', pecas: [{ id: 'p1' }] }, error: null };
+      },
       invocar: async () => { invocou += 1; return { ok: true, processados: 0 }; },
       navegar: () => {},
-    }, { ...entrada, origem: 'manual' });
+    }, { ...entrada, origem: 'manual', chamada: 'Chamada própria', legenda: 'Legenda própria.' });
     expect(r.ok).toBe(true);
     expect(invocou).toBe(0);
+    expect(chamadas[0]).toEqual(['criar_tema_manual', expect.objectContaining({
+      p_chamada: 'Chamada própria', p_legenda: 'Legenda própria.', p_texto_origem: 'manual',
+    })]);
   });
 
   it('devolve erro claro quando o banco recusa', async () => {

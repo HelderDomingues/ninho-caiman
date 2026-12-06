@@ -4,8 +4,6 @@ import {
   assinaturaProgresso, carregarProgresso, criarCicloGeracao, etapasLote, precisaContinuar,
 } from './progressoLote';
 import type { ProgressoLote } from './progressoLote';
-import { formatarReais } from './dinheiro';
-import { Caption } from './ui';
 
 const LIMITE_ACOMPANHAMENTO_MS = 3 * 60_000;
 
@@ -92,12 +90,13 @@ export function useProgressoLote(loteId: string | null, pecaId: string, aoMudar?
   return { progresso, erro, erroInicio, acabou, invocando, atualizar };
 }
 
-export function EtapasLote({ progresso }: { progresso: ProgressoLote }) {
+export function EtapasLote({ progresso, imagemPath = '', textoManual = false }: {
+  progresso: ProgressoLote; imagemPath?: string; textoManual?: boolean;
+}) {
   return <div className="hx-card">
     <strong>Andamento do tema</strong>
     <ul className="hx-hist">
-      {etapasLote(progresso).map(e => <li key={e.titulo}>{e.titulo}: {e.estado}</li>)}
+      {etapasLote(progresso, Date.now(), imagemPath, textoManual).map(e => <li key={e.titulo}>{e.titulo}: {e.estado}</li>)}
     </ul>
-    {progresso.gastoCentavos != null && <Caption>Gasto do tema: R$ {formatarReais(progresso.gastoCentavos)}</Caption>}
   </div>;
 }

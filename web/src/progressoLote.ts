@@ -76,6 +76,30 @@ export function estadoJob(job: JobLote, agora = Date.now()): string {
   return job.status;
 }
 
+export function estadoImagem(assetPath: string | null | undefined, job?: JobLote): string {
+  if (assetPath?.trim()) return 'Pronta';
+  if (!job) return 'Não gerada';
+  if (job.status === 'rodando') return 'Gerando';
+  if (job.status === 'pendente') return 'Na fila';
+  if (job.status === 'cancelado') return 'Parada';
+  return 'Falhou';
+}
+
+export function limiteVersoesAtingido(ativo: boolean, atuais: number, maximo: number): boolean {
+  return ativo && atuais >= maximo;
+}
+
+export function podeAprovarPeca(
+  estado: string,
+  versao: { id: string; status: string } | null | undefined,
+  ultima: { id: string } | null | undefined,
+  exigeArte: boolean,
+  temImagem: boolean,
+): boolean {
+  return estado === 'em_revisao' && !!versao && versao.id === ultima?.id &&
+    versao.status === 'aguardando' && (!exigeArte || temImagem);
+}
+
 // O job mais recente de cada tipo e modo. Um erro antigo não apaga um sucesso novo.
 export function jobsAtuais(jobs: JobLote[]): JobLote[] {
   const mapa = new Map<string, JobLote>();
@@ -93,16 +117,17 @@ function estadoGrupo(jobs: JobLote[], agora: number): string {
   return estadoJob(atual, agora);
 }
 
-export function etapasLote(p: ProgressoLote, agora = Date.now()): Etapa[] {
+export function etapasLote(p: ProgressoLote, agora = Date.now(), imagemPath = '', textoManual = false): Etapa[] {
   const atuais = jobsAtuais(p.jobs);
   const texto = atuais.filter(j => j.tipo === 'gerar_texto');
   const conceito = atuais.filter(j => j.tipo === 'gerar_imagem' && j.entrada?.modo === 'conceito');
   const textoOk = texto.length > 0 && texto.every(j => j.status === 'ok');
-  const imagemOk = conceito.some(j => j.status === 'ok');
+  const imagem = estadoImagem(imagemPath, conceito[0]);
+  const imagemOk = imagem === 'Pronta';
   return [
-    { titulo: '1 Texto', estado: estadoGrupo(texto, agora) },
-    { titulo: '2 Conceito', estado: p.lote.conceito_aprovado_em ? 'Pronto' : textoOk ? 'Esperando aprovação' : 'Aguardando texto' },
-    { titulo: '3 Imagem do conceito', estado: !p.lote.conceito_aprovado_em ? 'Aguardando conceito' : estadoGrupo(conceito, agora) },
+    { titulo: '1 Texto', estado: textoManual ? 'Pulado (manual)' : estadoGrupo(texto, agora) },
+    { titulo: '2 Conceito', estado: p.lote.conceito_aprovado_em ? 'Pronto' : textoManual || textoOk ? 'Esperando aprovação' : 'Aguardando texto' },
+    { titulo: '3 Imagem do conceito', estado: !p.lote.conceito_aprovado_em ? 'Aguardando conceito' : imagem },
     { titulo: '4 Visual aprovado', estado: p.lote.visual_aprovado_em ? 'Pronto' : imagemOk ? 'Esperando aprovação' : 'Aguardando imagem' },
     { titulo: '5 Outros formatos', estado: 'Fora do primeiro teste' },
   ];
@@ -118,13 +143,21 @@ export function errosFinais(p: ProgressoLote): JobLote[] {
   return jobsAtuais(p.jobs).filter(j => j.status === 'erro');
 }
 
-export function textoDaAncoraPronto(p: ProgressoLote, pecaId: string): boolean {
-  return p.lote.peca_ancora_id === pecaId &&
-    p.jobs.some(j => j.peca_id === pecaId && j.tipo === 'gerar_texto' && j.status === 'ok');
+export function textoDaAncoraPronto(
+  p: ProgressoLote, pecaId: string, versaoId?: string, manual = false, conceitoReaberto = false,
+): boolean {
+  if (p.lote.peca_ancora_id !== pecaId) return false;
+  if (manual) return true;
+  return p.jobs.some(j => j.peca_id === pecaId && j.tipo === 'gerar_texto' && j.status === 'ok' &&
+    (!versaoId || j.versao_id === versaoId || conceitoReaberto));
 }
 
-export function podeMostrarPortao(p: ProgressoLote, pecaId: string, chamada: string | null | undefined): boolean {
-  return !p.lote.conceito_aprovado_em && !!chamada?.trim() && textoDaAncoraPronto(p, pecaId);
+export function podeMostrarPortao(
+  p: ProgressoLote, pecaId: string, chamada: string | null | undefined, versaoId?: string,
+  manual = false, conceitoReaberto = false,
+): boolean {
+  return !p.lote.conceito_aprovado_em && !!chamada?.trim() &&
+    textoDaAncoraPronto(p, pecaId, versaoId, manual, conceitoReaberto);
 }
 
 export function podeMostrarVisual(p: ProgressoLote, pecaId: string, temImagem: boolean): boolean {
@@ -186,6 +219,30 @@ export async function aprovarConceito(loteId: string, deps: DepsAcao) {
   return disparar(deps);
 }
 
+export async function gerarImagemPeca(loteId: string, pecaId: string, versaoId: string, deps: DepsAcao) {
+  const { error } = await deps.rpc('aprovar_conceito', {
+    p_lote_id: loteId, p_peca_id: pecaId, p_versao_id: versaoId,
+  });
+  if (error) return { ok: false as const, erro: erroRpc(error.message) };
+  return disparar(deps);
+}
+
+export async function pedirAjustePeca(
+  alvo: 'texto' | 'imagem' | 'conceito', loteId: string, pecaId: string, comentario: string, deps: DepsAcao,
+) {
+  const texto = comentario.trim();
+  if (alvo !== 'conceito' && !texto) return { ok: false as const, erro: 'Descreva o ajuste.' };
+  const chamadas: Record<typeof alvo, [string, Record<string, unknown>]> = {
+    texto: ['pedir_ajuste_peca', { p_peca_id: pecaId, p_comentario: texto }],
+    imagem: ['outro_conceito_visual', { p_lote_id: loteId, p_peca_id: pecaId, p_comentario: texto, p_alvo: 'imagem' }],
+    conceito: ['reabrir_conceito', { p_lote_id: loteId, p_peca_id: pecaId }],
+  };
+  const [rpc, params] = chamadas[alvo];
+  const { error } = await deps.rpc(rpc, params);
+  if (error) return { ok: false as const, erro: erroRpc(error.message) };
+  return alvo === 'conceito' ? { ok: true as const } : disparar(deps);
+}
+
 export async function recusarConceito(loteId: string, motivo: string, deps: DepsAcao) {
   const texto = motivo.trim();
   if (!texto) return { ok: false as const, erro: 'Informe o motivo da recusa.' };
@@ -206,8 +263,8 @@ export async function outroConceito(loteId: string, comentario: string, deps: De
   return disparar(deps);
 }
 
-export async function repetirEtapa(pecaId: string, deps: DepsAcao) {
-  const { error } = await deps.rpc('repetir_job', { p_peca_id: pecaId });
+export async function repetirEtapa(jobId: string, deps: DepsAcao) {
+  const { error } = await deps.rpc('repetir_etapa', { p_id: jobId });
   if (error) return { ok: false as const, erro: erroRpc(error.message) };
   return disparar(deps);
 }

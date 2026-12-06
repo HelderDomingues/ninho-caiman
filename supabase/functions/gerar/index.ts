@@ -15,6 +15,7 @@ import type {
 const ORIGENS = new Set([
   "https://ninho-caiman.netlify.app",
   "http://localhost:5173",
+  "http://127.0.0.1:5173",
 ]);
 const REQUEST_BUDGET_MS = 100_000;
 
@@ -329,6 +330,12 @@ export function criarWorkerPort(
       const result = await client.rpc(name, args);
       return { data: result.data, error: result.error };
     },
+    async lerStatusJob(jobId) {
+      const { data, error } = await client.from("jobs").select("status")
+        .eq("id", jobId).maybeSingle();
+      if (error || !data || typeof data.status !== "string") return null;
+      return data.status;
+    },
     async lerVersao(versaoId) {
       const { data, error } = await client.from("peca_versoes")
         .select("n,asset_paths").eq("id", versaoId).maybeSingle();
@@ -336,8 +343,9 @@ export function criarWorkerPort(
       return { n: data.n, asset_paths: data.asset_paths ?? [] };
     },
     async lerConceito(pecaId, versaoId): Promise<ConceitoLido> {
-      const { data, error } = await client.from("jobs").select("saida")
-        .eq("peca_id", pecaId).eq("versao_id", versaoId)
+      const consulta = () => client.from("jobs").select("saida")
+        .eq("peca_id", pecaId);
+      const { data, error } = await consulta().eq("versao_id", versaoId)
         .eq("tipo", "gerar_texto").eq("status", "ok")
         .order("criado_em", { ascending: false }).limit(1);
       if (error) {
@@ -346,7 +354,18 @@ export function criarWorkerPort(
           motivo: `erro_consulta:${codigoDeErro(error)}`,
         };
       }
-      const linha = Array.isArray(data) ? data[0] : data;
+      let linha = Array.isArray(data) ? data[0] : data;
+      if (!object(linha)) {
+        const anterior = await consulta().eq("tipo", "gerar_texto")
+          .eq("status", "ok").order("criado_em", { ascending: false }).limit(1);
+        if (anterior.error) {
+          return {
+            conceito: null,
+            motivo: `erro_consulta:${codigoDeErro(anterior.error)}`,
+          };
+        }
+        linha = Array.isArray(anterior.data) ? anterior.data[0] : anterior.data;
+      }
       if (!object(linha)) return { conceito: null, motivo: "sem_job_texto_ok" };
       return conceitoDaLinha(linha);
     },

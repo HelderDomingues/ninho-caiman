@@ -18,6 +18,8 @@ export function NovoTema({ conta }: { conta: Conta }) {
   const [pautas, setPautas] = useState<Pauta[]>([]);
   const [modo, setModo] = useState('livre');
   const [tema, setTema] = useState('');
+  const [chamada, setChamada] = useState('');
+  const [legenda, setLegenda] = useState('');
   const [pautaId, setPautaId] = useState<string | null>(null);
   const [origem, setOrigem] = useState('ia');
   const [carregando, setCarregando] = useState(true);
@@ -62,6 +64,7 @@ export function NovoTema({ conta }: { conta: Conta }) {
   const pauta = pautas.find(p => p.id === pautaId) || null;
   const temaOk = modo === 'livre' ? tema.trim() !== '' : !!pauta;
   const titulo = modo === 'livre' ? tema.trim() : (pauta?.titulo || '');
+  const textoManualOk = origem !== 'manual' || (!!chamada.trim() && !!legenda.trim());
 
   // A implementação fica fora da trava para enxergar o estado atual a cada clique.
   const ultimaCriacao = useRef<() => Promise<void>>();
@@ -79,6 +82,8 @@ export function NovoTema({ conta }: { conta: Conta }) {
         tema: titulo,
         pautaId: modo === 'pauta' ? pautaId : null,
         origem,
+        chamada,
+        legenda,
       });
       if (!r.ok) setErro(r.erro);
     } finally {
@@ -129,14 +134,21 @@ export function NovoTema({ conta }: { conta: Conta }) {
         value={origem} onChange={setOrigem} />
       {origem === 'ia'
         ? <Callout title="Como funciona" tone="note">A IA escreve o texto da peça. Você aprova o conceito antes de a imagem ser gerada. Cada geração tem teto de gasto por tema e por dia.</Callout>
-        : <Callout title="Texto manual" tone="note">Você escreve o texto. Neste primeiro teste nenhuma imagem é gerada.</Callout>}
+        : <>
+          <label className="hx-area"><span>Chamada (obrigatória)</span>
+            <textarea className="file-field" rows={2} value={chamada} onChange={(e) => setChamada(e.target.value)} /></label>
+          <label className="hx-area"><span>Legenda (obrigatória)</span>
+            <textarea className="file-field" rows={5} value={legenda} onChange={(e) => setLegenda(e.target.value)} /></label>
+          <Callout title="Texto manual" tone="note">O texto fica salvo na peça. Você ainda pode aprovar o conceito e gerar a imagem depois.</Callout>
+        </>}
     </section>
 
     <div className="hx-final-bar">
-      <FileButton variant="primary" disabled={!temaOk || !disponivel || enviando} onClick={criar}>
+      <FileButton variant="primary" disabled={!temaOk || !textoManualOk || !disponivel || enviando} onClick={criar}>
         {enviando ? 'Criando...' : 'Criar 1 peça deste tema'}
       </FileButton>
       {!temaOk && <Caption>Falta o tema ou a pauta.</Caption>}
+      {!textoManualOk && <Caption>Preencha a chamada e a legenda para usar texto manual.</Caption>}
       {temaOk && !disponivel && <Caption>Ligue Instagram, imagem única em Configurações.</Caption>}
       {erro && <p role="alert" className="hx-auth-erro">{erro}</p>}
     </div>

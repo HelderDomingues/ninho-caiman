@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { supabase } from './supabase';
 import type { Conta } from './contas';
@@ -6,6 +6,8 @@ import { carregarPecas } from './dados';
 import type { Formato, Lote, Peca } from './dados';
 import { PecaDetalhe } from './pecaDetalhe';
 import { ChoiceRow, FileButton } from './ui';
+import { carregarBitmap, carregarFonteArmazenada, renderArte } from './arte/renderArte';
+import { tamanhoDoFormato } from './arte/tamanhos';
 
 const ABAS = [
   { id: 'revisar', label: 'Para revisar' },
@@ -27,6 +29,45 @@ type ItemGaleria = {
   id: string; lote_id: string | null; tema: string; formato_id: string; estado: string;
   rotulo: string; capa: string | null; criada_em: string; rede: string; formato_nome: string;
 };
+
+function MiniaturaArte({ path, chamada, formatoId, formato, identidade, carregarLogo }: {
+  path: string | null; chamada: string; formatoId: string; formato: Formato;
+  identidade: any; carregarLogo: (path: string) => Promise<ImageBitmap>;
+}) {
+  const [foto, setFoto] = useState<ImageBitmap | null>(null);
+  const [falhou, setFalhou] = useState(false);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const fonte = identidade.fonte_titulo || 'sans-serif';
+
+  useEffect(() => {
+    let vivo = true;
+    let bitmap: ImageBitmap | null = null;
+    setFoto(null); setFalhou(false);
+    if (!path || !supabase) return () => { vivo = false; };
+    supabase.storage.from('pecas').download(path).then(async ({ data, error }) => {
+      if (error || !data) throw new Error('Imagem indisponível');
+      bitmap = await carregarBitmap(data);
+      if (vivo) setFoto(bitmap);
+    }).catch(() => { if (vivo) setFalhou(true); });
+    return () => { vivo = false; bitmap?.close(); };
+  }, [path]);
+
+  const dimensoes = foto ? tamanhoDoFormato(formatoId, formato.proporcao, foto.width, foto.height) : null;
+  useEffect(() => {
+    if (!foto || !dimensoes || !canvasRef.current) return;
+    void renderArte({
+      imagem: foto, chamada, w: dimensoes.w, h: dimensoes.h, identidade, fonteTitulo: fonte,
+    }, {
+      canvas: () => canvasRef.current!,
+      carregarLogo,
+    }).catch(() => setFalhou(true));
+  }, [foto, chamada, dimensoes?.w, dimensoes?.h, identidade, fonte, carregarLogo]);
+
+  if (!path) return <span className="hx-art"><span className="hx-art-text">Arte simulada</span><span className="hx-art-bar" /></span>;
+  if (falhou) return <span className="hx-art"><span className="hx-art-text">Imagem indisponível</span></span>;
+  if (!dimensoes) return <span className="hx-art"><span className="hx-art-text">Carregando imagem...</span></span>;
+  return <canvas ref={canvasRef} className="hx-art hx-art-renderizada" width={dimensoes.w} height={dimensoes.h} aria-label={`Prévia: ${chamada}`} />;
+}
 
 // Proporção do formato para a arte do card. Sem proporção na tabela, usa o padrão do tipo.
 function ratioDe(f: Formato) {
@@ -84,7 +125,8 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
   const [itens, setItens] = useState<ItemGaleria[]>([]);
   const [total, setTotal] = useState<number | null>(null);
   const [resumo, setResumo] = useState({ publicada: 0, aprovada: 0, revisao: 0, recusada: 0 });
-  const [capas, setCapas] = useState<Record<string, string>>({});
+  const [identidade, setIdentidade] = useState<any>({});
+  const logos = useRef(new Map<string, Promise<ImageBitmap>>());
   const [carregandoGal, setCarregandoGal] = useState(true);
   const [erroGal, setErroGal] = useState('');
   const [fRede, setFRede] = useState('');
@@ -94,6 +136,47 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
   const [buscaDeb, setBuscaDeb] = useState('');
   const carregados = useRef(PAGINA);
   const pedido = useRef(0); // cada carga da primeira página cancela um "Carregar mais" em voo
+
+  useEffect(() => {
+    const destino = loc.state as { aba?: string; pecaId?: string; loteId?: string } | null;
+    if (destino?.aba && ABAS.some(x => x.id === destino.aba)) setAba(destino.aba);
+    if (destino) {
+      setSel(destino.pecaId || null);
+      setFLote(destino.loteId || '');
+    }
+  }, [loc.key]);
+
+  const carregarLogo = useCallback((path: string) => {
+    const pronto = logos.current.get(path);
+    if (pronto) return pronto;
+    const bitmap = supabase!.storage.from('marca').download(path).then(({ data, error }) => {
+      if (error || !data) throw new Error('Logo indisponível');
+      return carregarBitmap(data);
+    });
+    logos.current.set(path, bitmap);
+    return bitmap;
+  }, []);
+
+  useEffect(() => {
+    let vivo = true;
+    setIdentidade({});
+    logos.current.clear();
+    if (!supabase) return () => { vivo = false; };
+    void (async () => {
+      const { data, error } = await supabase!.from('identidade_visual').select('*').eq('account_id', conta.id).maybeSingle();
+        if (error || !data) return;
+        if (data.fonte_arquivo_path) {
+          try { await carregarFonteArmazenada(supabase!.storage, data.fonte_arquivo_path, data.fonte_titulo || 'sans-serif'); }
+          catch { /* A tela de Identidade visual informa a falha da fonte. */ }
+        }
+        if (vivo) setIdentidade(data);
+    })().catch(() => {});
+    return () => {
+      vivo = false;
+      for (const bitmap of logos.current.values()) void bitmap.then(b => b.close()).catch(() => {});
+      logos.current.clear();
+    };
+  }, [conta.id]);
 
   useEffect(() => {
     let vivo = true;
@@ -144,12 +227,6 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
           publicada: cPub.count ?? 0, aprovada: cApr.count ?? 0,
           revisao: cRev.count ?? 0, recusada: cRec.count ?? 0,
         });
-        // Peça sem arquivo na versão não tem capa: segue sem arte, mas o loading termina.
-        const caminhos = [...new Set(linhas.map(i => i.capa).filter(Boolean))] as string[];
-        if (!caminhos.length) { setCapas({}); return; }
-        const { data } = await supabase!.storage.from('pecas').createSignedUrls(caminhos, 120);
-        if (!vivo) return;
-        setCapas(Object.fromEntries((data || []).filter(r => r.signedUrl).map(r => [r.path, r.signedUrl as string])));
       } catch (e: any) {
         if (vivo) setErroGal(erroLegivel(e, 'Não foi possível carregar a galeria.'));
       } finally {
@@ -158,6 +235,9 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
     })();
     return () => { vivo = false; };
   }, [conta.id, visao, fRede, fEstado, fLote, buscaDeb, versao]);
+
+  const versoesGaleria = new Map<string, Peca['peca_versoes'][number]>();
+  lotes.forEach(l => l.pecas.forEach(p => versoesGaleria.set(p.id, ultimaVersao(p))));
 
   if (sel) return <PecaDetalhe pecaId={sel} formatos={formatos} onVoltar={() => setSel(null)}
     onChange={() => { setVersao(v => v + 1); onChangeBanco?.(); }}
@@ -172,7 +252,8 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
 
   const filtro = (e: string) => aba === 'todas' || (aba === 'revisar' && e === 'em_revisao') ||
     (aba === 'prontas' && e === 'aprovada') || (aba === 'publicadas' && e === 'publicada');
-  const visiveis = lotes.map(l => ({ ...l, pecas: l.pecas.filter(p => filtro(p.estado)) })).filter(l => l.pecas.length);
+  const visiveis = lotes.filter(l => !fLote || l.id === fLote)
+    .map(l => ({ ...l, pecas: l.pecas.filter(p => filtro(p.estado)) })).filter(l => l.pecas.length);
   const rot = (e: string) => e === 'aprovada' ? 'Aguardando publicação' : e === 'publicada' ? 'Publicada' : e === 'recusada' ? 'Recusada' : 'Em revisão';
   const cls = (e: string) => e === 'aprovada' ? 'aprovada' : e === 'publicada' ? 'entregue' : e === 'recusada' ? 'substituida' : 'aguardando';
   const galeria = visao === 'galeria';
@@ -197,13 +278,6 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
       const novos = (data || []) as ItemGaleria[];
       setItens([...itens, ...novos]);
       carregados.current = itens.length + novos.length;
-      const caminhos = [...new Set(novos.map(i => i.capa).filter(Boolean))] as string[];
-      if (caminhos.length) {
-        const r = await supabase.storage.from('pecas').createSignedUrls(caminhos, 120);
-        if (meu !== pedido.current) return;
-        const mapa = Object.fromEntries((r.data || []).filter(x => x.signedUrl).map(x => [x.path, x.signedUrl as string]));
-        setCapas(c => ({ ...c, ...mapa }));
-      }
     } catch (e: any) {
       if (meu === pedido.current) setErroGal(erroLegivel(e, 'Não foi possível carregar mais peças.'));
     } finally {
@@ -227,6 +301,11 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
       <ChoiceRow label="Ver como" options={[{ value: 'lista', label: 'Lista' }, { value: 'galeria', label: 'Galeria' }]}
         value={visao} onChange={(v) => { setVisao(v); if (v === 'galeria') setAba('todas'); }} />
     </div>
+
+    {!galeria && fLote && <p className="hx-gal-sum">
+      Lote: {lotes.find(l => l.id === fLote)?.tema || 'selecionado'}{' '}
+      <FileButton variant="ghost" compact onClick={() => setFLote('')}>Limpar filtro</FileButton>
+    </p>}
 
     {galeria && <div className="hx-gfiltros">
       <label className="hx-field"><span>Rede</span>
@@ -263,13 +342,13 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
         {itens.map(p => {
           const f = formatos[p.formato_id] ||
             { id: p.formato_id, canal: p.rede, formato: p.formato_nome, tipo: 'imagem', proporcao: null };
-          const url = p.capa ? capas[p.capa] : undefined;
+          const versao = versoesGaleria.get(p.id);
           return <li key={p.id}>
             <button type="button" className={'hx-gcard hx-g-' + cls(p.estado)} onClick={() => setSel(p.id)}
               title={p.tema} aria-label={`${p.rede}, ${p.formato_nome}, ${p.rotulo}: ${p.tema}`}>
               <span className="hx-artwrap hx-gbox" style={{ aspectRatio: ratioDe(f) }}>
-                {url ? <img src={url} alt="" />
-                  : <span className="hx-art"><span className="hx-art-text">Arte simulada</span><span className="hx-art-bar" /></span>}
+                <MiniaturaArte path={p.capa} chamada={versao?.chamada || ''} formatoId={p.formato_id}
+                  formato={f} identidade={identidade} carregarLogo={carregarLogo} />
               </span>
               <span className="hx-gmeta">
                 <span className={'hx-badge s-' + cls(p.estado)}>{p.rotulo}</span>
@@ -296,7 +375,9 @@ export function PecasBanco({ conta, onChangeBanco }: { conta: Conta; onChangeBan
         : <Link to="/nova" className="hx-btn" data-variant="primary">+ Novo tema</Link>}
     </div>}
 
-    {!galeria && visiveis.length === 0 && <div className="hx-card hx-empty"><p>Nenhuma peça nesta aba.</p><Link to="/nova" className="hx-btn" data-variant="primary">+ Novo tema</Link></div>}
+    {!galeria && visiveis.length === 0 && <div className="hx-card hx-empty"><p>Nenhuma peça nesta aba.</p>
+      {fLote && <FileButton variant="secondary" compact onClick={() => setFLote('')}>Limpar filtro do lote</FileButton>}
+      <Link to="/nova" className="hx-btn" data-variant="primary">+ Novo tema</Link></div>}
 
     {!galeria && visiveis.map(l => {
       const todasDoLote = lotes.find(x => x.id === l.id)?.pecas || l.pecas;

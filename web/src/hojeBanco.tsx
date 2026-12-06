@@ -39,7 +39,7 @@ export function HojeBanco({ conta }: { conta: Conta }) {
       <span className="hx-pend-go">Abrir</span></Link>)}</div>}
     {dados.lotes.length > 0 && <div className="hx-card"><strong>Últimos lotes</strong>
       <ul className="hx-hist">{dados.lotes.slice(0, 5).map((l: any) => <li key={l.id}>
-        <Link to="/pecas">{l.tema}: {l.pecas.length} {l.pecas.length === 1 ? 'peça' : 'peças'}</Link></li>)}</ul>
+        <Link to="/pecas" state={{ aba: 'todas', loteId: l.id }}>{l.tema}: {l.pecas.length} {l.pecas.length === 1 ? 'peça' : 'peças'}</Link></li>)}</ul>
     </div>}
   </div>;
 }

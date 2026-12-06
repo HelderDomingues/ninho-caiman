@@ -175,8 +175,12 @@ async function requisitar(
   fetcher: typeof fetch,
   timeoutMs: number,
   headersExtras: Record<string, string> = {},
+  sinalExterno?: AbortSignal,
 ): Promise<unknown> {
   const controller = new AbortController();
+  const abortar = () => controller.abort();
+  if (sinalExterno?.aborted) abortar();
+  else sinalExterno?.addEventListener("abort", abortar, { once: true });
   const timer = setTimeout(
     () => controller.abort(),
     Math.min(timeoutMs, MAX_GEMINI_TIMEOUT_MS),
@@ -222,6 +226,7 @@ async function requisitar(
     throw new GeminiError("retryable", null);
   } finally {
     clearTimeout(timer);
+    sinalExterno?.removeEventListener("abort", abortar);
   }
 }
 
@@ -348,6 +353,7 @@ export async function chamarGeminiTexto(
   apiKey: string,
   fetcher: typeof fetch = fetch,
   timeoutMs = MAX_GEMINI_TIMEOUT_MS,
+  sinalExterno?: AbortSignal,
 ): Promise<GeminiTexto> {
   const url =
     `${GEMINI_BASE_URL}/models/${MODELOS_GEMINI.texto}:generateContent`;
@@ -359,6 +365,8 @@ export async function chamarGeminiTexto(
     apiKey,
     fetcher,
     timeoutMs,
+    {},
+    sinalExterno,
   );
 
   if (!objeto(response)) {
@@ -420,6 +428,7 @@ export async function chamarGeminiImagem(
   fetcher: typeof fetch = fetch,
   timeoutMs = MAX_GEMINI_TIMEOUT_MS,
   references: Array<{ bytes: Uint8Array; mimeType: string }> = [],
+  sinalExterno?: AbortSignal,
 ): Promise<GeminiImagem> {
   const input: Record<string, unknown>[] = [{ type: "text", text: prompt }];
   for (const reference of references.slice(0, 2)) {
@@ -448,6 +457,7 @@ export async function chamarGeminiImagem(
     fetcher,
     timeoutMs,
     { "Api-Revision": "2026-05-20" },
+    sinalExterno,
   );
 
   if (!objeto(response)) {

@@ -79,6 +79,25 @@ Deno.test("texto usa o endpoint documentado, JSON Schema e usageMetadata", async
   }, "usageMetadata");
 });
 
+Deno.test("chamada Gemini recebe sinal externo para permitir parar o job", async () => {
+  const controller = new AbortController();
+  let interrompida = false;
+  const fetcher: typeof fetch = (_input, init = {}) => new Promise((_resolve, reject) => {
+    init.signal?.addEventListener("abort", () => {
+      interrompida = true;
+      reject(new DOMException("Interrompido", "AbortError"));
+    }, { once: true });
+  });
+  const chamada = chamarGeminiTexto("pedido", "chave-falsa", fetcher, 5000, controller.signal);
+  controller.abort();
+  try {
+    await chamada;
+  } catch {
+    assert(interrompida, "sinal chegou ao fetch");
+  }
+  assert(interrompida, "fetch encerrou pela interrupção");
+});
+
 Deno.test("erros 429, 402, 401 e 403 viram categorias seguras sem corpo bruto", async () => {
   const fetchStatus = (status: number): typeof fetch => async () =>
     new Response(
