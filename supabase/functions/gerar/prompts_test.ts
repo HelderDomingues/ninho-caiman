@@ -1,5 +1,6 @@
 import {
   montarPromptImagem,
+  ZONA_LIVRE_TITULO,
   montarPromptTexto,
   SCHEMA_TEXTO,
 } from "./prompts.ts";
@@ -254,4 +255,13 @@ Deno.test("prompt de imagem aceita cor curta descritiva e omite valores inválid
     imagemComCorLonga.avisos.some((aviso) => aviso.includes("cor_secundaria")),
     "anota a descrição longa inválida",
   );
+});
+
+
+Deno.test("prompt de conceito pede zona livre (base por padrão, topo opcional); família não", () => {
+  const conceito = { cena: "Pessoa revisando uma pauta", clima: "consultivo", cores_da_marca: "azul e branco" };
+  assert(montarPromptImagem(contexto, conceito, "conceito").texto.includes(ZONA_LIVRE_TITULO.base), "padrão = base");
+  assert(montarPromptImagem(contexto, conceito, "conceito", false, "topo").texto.includes(ZONA_LIVRE_TITULO.topo), "topo");
+  assert(!montarPromptImagem(contexto, conceito, "conceito", false, "topo").texto.includes(ZONA_LIVRE_TITULO.base), "topo não traz base");
+  assert(!montarPromptImagem(contexto, conceito, "familia").texto.includes(ZONA_LIVRE_TITULO.base), "família não inclui zona livre");
 });

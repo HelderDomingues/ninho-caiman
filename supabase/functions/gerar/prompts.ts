@@ -63,6 +63,17 @@ export type ConceitoVisual = {
   clima: string;
   cores_da_marca: string;
 };
+// O título e o logo são desenhados por código (renderArte.ts).
+// Posição da zona livre é um estilo: "base" (padrão) ou "topo".
+// Teste interno: com esta frase, as imagens saíram com a zona lisa (gradiente medido em código).
+export type PosicaoZonaLivre = "base" | "topo";
+export const ZONA_LIVRE_TITULO: Record<PosicaoZonaLivre, string> = {
+  base:
+    "Deixe o terço inferior da imagem completamente vazio e liso (apenas fundo, sem objetos nem pessoas), reservado para título e logo.",
+  topo:
+    "Deixe o terço superior da imagem completamente vazio e liso (apenas fundo, sem objetos nem pessoas), reservado para título e logo.",
+};
+
 export type ModoImagem = "conceito" | "familia";
 
 export const SCHEMA_TEXTO: Record<string, unknown> = {
@@ -296,6 +307,7 @@ export function montarPromptImagem(
   conceito: ConceitoVisual,
   modo: ModoImagem,
   imagemApoioIncluida = false,
+  zonaLivre: PosicaoZonaLivre = "base",
 ): PromptMontado {
   const identidade = contexto.identidade;
   const campos: string[] = [];
@@ -363,6 +375,8 @@ export function montarPromptImagem(
   if (contexto.comentario?.trim()) {
     partes.push(`ajuste pedido: ${contexto.comentario.trim()}.`);
   }
+  // Só no conceito: na família a imagem de referência já define a composição.
+  if (modo === "conceito") partes.push(ZONA_LIVRE_TITULO[zonaLivre]);
   partes.push(
     "Gere sem nenhum texto, letra, logotipo ou marca d'água na imagem.",
   );
